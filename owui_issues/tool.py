@@ -20,7 +20,7 @@ UNTRUSTED_NOTICE = (
 FEATURE_TEMPLATE = ""  # filled in from prompts/feature_template.md by owui_issues/build.py
 
 EPIC_SECTIONS = ("Intent", "Intake")
-FEATURE_SECTIONS = ("Goal", "Requirements", "Security requirements", "Acceptance checks", "Stacks affected",
+FEATURE_SECTIONS = ("Goal", "Requirements", "Security requirements", "Risk", "Acceptance checks", "Stacks affected",
                     "Not in scope", "Tasks")
 STATUSES = ("draft", "review", "ready", "in-progress", "in-pr", "needs-you")
 # what the PO may set; the runner sets in-progress, in-pr and needs-you
@@ -53,6 +53,12 @@ def check_feature_body(body: str) -> list:
     """Why a Feature body does not follow the template (empty when it does)."""
     found = sections(body)
     problems = [f"missing or empty section '## {s}'" for s in FEATURE_SECTIONS if not found.get(s)]
+    if found.get("Risk"):
+        if not re.search(r"^\s*[-*]?\s*Tier:\s*[123]\b", found["Risk"], re.M | re.I):
+            problems.append("'## Risk' needs a line 'Tier: 1', 'Tier: 2' or 'Tier: 3'")
+        for field in ("Rollback", "Blast radius"):
+            if not re.search(rf"^\s*[-*]?\s*{field}:\s*\S", found["Risk"], re.M | re.I):
+                problems.append(f"'## Risk' needs a '{field}: ...' line")
     if found.get("Acceptance checks") and not re.search(r"^\s*- \[ \] \S", found["Acceptance checks"], re.M):
         problems.append("'## Acceptance checks' needs at least one '- [ ] ...' check")
     if "Reproduction" in found and not re.search(r"^```[^\n]*\n\s*[^\s`]", found["Reproduction"], re.M):
@@ -121,7 +127,7 @@ class Tools:
 
     async def feature_template(self, __user__: dict = {}) -> str:
         """
-        Return the template every Feature body must follow (Goal, Requirements, Security requirements, Acceptance checks, Stacks affected, Not in scope, Tasks). Call it before writing a Feature.
+        Return the template every Feature body must follow (Goal, Requirements, Security requirements, Risk, Acceptance checks, Stacks affected, Not in scope, Tasks). Call it before writing a Feature.
         """
         return FEATURE_TEMPLATE
 

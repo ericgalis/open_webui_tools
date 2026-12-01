@@ -24,6 +24,11 @@ A health page.
 ## Security requirements
 - Exposure: tools network only.
 
+## Risk
+- Tier: 2
+- Rollback: redeploy the previous commit.
+- Blast radius: the weather stack only.
+
 ## Acceptance checks
 - [ ] curl /health returns 200
 - [ ] curl /health without the key returns 401
@@ -86,6 +91,15 @@ def test_a_reproduction_section_needs_a_code_block_with_a_command():
     assert tool.check_feature_body(GOOD_FEATURE + "\n## Reproduction\nRun the thing.\n")
     assert tool.check_feature_body(GOOD_FEATURE + "\n## Reproduction\n```\n```\n")
     assert tool.check_feature_body(GOOD_FEATURE + "\n## Reproduction\n```sh\nmake bug\n```\n") == []
+
+
+def test_the_risk_section_needs_a_tier_a_rollback_and_a_blast_radius():
+    base = GOOD_FEATURE.split("## Risk")[0] + "## Acceptance" + GOOD_FEATURE.split("## Acceptance")[1]
+    assert any("Risk" in p for p in tool.check_feature_body(base))               # missing
+    bad = base.replace("## Acceptance", "## Risk\n- Tier: N\n- Rollback: x\n\n## Acceptance", 1)
+    problems = tool.check_feature_body(bad)
+    assert any("Tier: 1" in p for p in problems) and any("Blast radius" in p for p in problems)
+    assert tool.check_feature_body(GOOD_FEATURE) == []
 
 
 def test_epic_needs_intent_and_intake(t):
