@@ -25,3 +25,6 @@ Written as end-to-end checks that run against the stack in the dev sandbox (`<st
 
 ## Tasks
 - [ ] One small step the coder can finish in one session, with the files it touches.
+
+## Reproduction
+Only for a Feature that fixes a defect; leave this whole section out for anything else. The command or commands, in a code block (one per line), that fail on today's code and show the defect. The runner runs them before it builds anything: if none fails, it stops and tells the user instead of guessing at a patch. They also become checks that must pass at the end.

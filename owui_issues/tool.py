@@ -55,6 +55,8 @@ def check_feature_body(body: str) -> list:
     problems = [f"missing or empty section '## {s}'" for s in FEATURE_SECTIONS if not found.get(s)]
     if found.get("Acceptance checks") and not re.search(r"^\s*- \[ \] \S", found["Acceptance checks"], re.M):
         problems.append("'## Acceptance checks' needs at least one '- [ ] ...' check")
+    if "Reproduction" in found and not re.search(r"^```[^\n]*\n\s*[^\s`]", found["Reproduction"], re.M):
+        problems.append("'## Reproduction' needs a code block with the command(s) that fail on today's code (or remove the section)")
     if found.get("Tasks") and not re.search(r"^\s*- \[[ x]\] \S", found["Tasks"], re.M):
         problems.append("'## Tasks' needs at least one '- [ ] ...' task")
     return problems

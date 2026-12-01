@@ -82,6 +82,12 @@ def test_the_template_in_the_tool_passes_its_own_check_once_filled_in():
     assert "Security requirements" in build.build()[0]["content"]
 
 
+def test_a_reproduction_section_needs_a_code_block_with_a_command():
+    assert tool.check_feature_body(GOOD_FEATURE + "\n## Reproduction\nRun the thing.\n")
+    assert tool.check_feature_body(GOOD_FEATURE + "\n## Reproduction\n```\n```\n")
+    assert tool.check_feature_body(GOOD_FEATURE + "\n## Reproduction\n```sh\nmake bug\n```\n") == []
+
+
 def test_epic_needs_intent_and_intake(t):
     assert run(t.epic_create(REPO, "x", "## Intent\nonly this\n", __user__=USER))["problems"]
     assert t.fake.sent == []
