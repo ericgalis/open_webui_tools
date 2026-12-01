@@ -12,6 +12,12 @@ One or two sentences: what changes for the user when this is done. Written so th
 - Secrets: which secrets it needs, where they live (the central `.env`), and that none go into the repo or the image.
 - Least privilege: what it may touch, what it must not (user, capabilities, mounts, networks).
 
+## Risk
+Tier 1: it can break other stacks, expose something, touch secrets or auth, or change how things are tested and deployed. Tier 3: documentation and tests only. Tier 2: everything else. The runner raises the tier if the files the change touches say so.
+- Tier: N (1, 2 or 3)
+- Rollback: how to undo it once it is deployed (the deployer restores images, not compose-file edits).
+- Blast radius: what else breaks if it goes wrong (stacks, data, users).
+
 ## Acceptance checks
 Written as end-to-end checks that run against the stack in the dev sandbox (`<stack>/test/e2e.sh`), each one able to fail before the change exists.
 - [ ] A command or request, and the exact result that means it works.
