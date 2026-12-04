@@ -87,7 +87,7 @@
     },
     {
       "id": "R22",
-      "text": "Root-level tool exports (coding_jobs.json, github_dev_branch.json, google_workspace_reader.json, tavily_search.json, weather.json) must stay valid JSON. Their embedded content field must parse as Python with ast.parse. Bump meta.manifest.version only when the task asks for it."
+      "text": "Root-level tool exports (code_review.json, coding_jobs.json, deploy.json, github_dev_branch.json, google_workspace_reader.json, health_data.json, issues.json, tavily_search.json, weather.json) must stay valid JSON. Their embedded content field must parse as Python with ast.parse. issues.json is built by owui_issues/build.py from owui_issues/tool.py: change the source and rebuild, never edit the export by hand. Bump meta.manifest.version only when the task asks for it."
     },
     {
       "id": "R23",
@@ -143,5 +143,21 @@
       "dependencies": "weekly",
       "full": "monthly"
     }
+  },
+  "risk_tiers": {
+    "1": [
+      "owui_github/**",
+      "owui_google_reader/**",
+      "deploy.json",
+      "github_dev_branch.json",
+      "google_workspace_reader.json",
+      ".agent/**"
+    ],
+    "3": [
+      "**/*.md",
+      "docs/**",
+      "**/tests/**",
+      "**/test_*.py"
+    ]
   }
 }
