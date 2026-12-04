@@ -132,3 +132,7 @@ docker compose build
 docker run --rm -u 0 -v "$PWD/sidecar/tests:/srv/tests:ro" --entrypoint sh github-tool:local \
   -c 'pip install -q pytest==8.3.4 && python -m pytest -q -p no:cacheprovider tests'
 ```
+
+The runner's gates run the same tests in the dev sandbox, from a virtual environment built from `sidecar/requirements.lock` with the
+sandbox's pytest. Dependencies are hash-locked: edit `sidecar/requirements.in`, then run `supply_chain/lock.sh owui_github/sidecar` in
+the compose repo (14-day cooldown, malware check); the Dockerfile installs only what the lock names.
