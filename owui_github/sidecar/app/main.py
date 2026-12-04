@@ -297,6 +297,14 @@ async def workspace_fetch(req: FetchRequest, _: None = Depends(authorize_workspa
     return await workspace.fetch(req.name)
 
 
+@app.post("/v1/workspace/sync")
+async def workspace_sync(req: FetchRequest, _: None = Depends(authorize_workspace)):
+    result = await workspace.sync(req.name)
+    log.info("synced %s of %s from %s: %s (%s)", result["published_to"], result["source"], result["branch"],
+             result["commit"], result["how"])
+    return result
+
+
 @app.post("/v1/workspace/publish")
 async def workspace_publish(req: PublishRequest, _: None = Depends(authorize_workspace)):
     result = await workspace.publish(req.name, req.branch)

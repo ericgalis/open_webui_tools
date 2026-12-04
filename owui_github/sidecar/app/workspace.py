@@ -134,17 +134,32 @@ class Workspace:
         """Put a local branch on GitHub's write branch: a fast-forward when it can be, otherwise a merge commit of
         the branch onto it. Never forced; a conflict or a blocked path (e.g. .github/workflows/) refuses."""
         branch = check_branch(branch)
+        return await self._land(name, branch, f"refs/heads/{branch}")
+
+    async def sync(self, name: str) -> dict:
+        """Bring GitHub's write branch up to the repository's default branch (read, never written): a fast-forward when
+        the write branch is only behind, a merge commit when it has work of its own, nothing when it is already ahead of
+        it. The same refusals as publish. The default branch is the one origin/HEAD names, else main."""
+        dest, _, _ = await self._repo(name)
+        head = (await self._git("symbolic-ref", "-q", "refs/remotes/origin/HEAD", cwd=dest, check=False)).strip()
+        default = head.removeprefix("refs/remotes/origin/") if head else "main"
+        if default == self.write_branch:
+            raise WorkspaceError(409, f"the default branch of {dest.name} is {default}, the same as the write branch")
+        return await self._land(name, default, f"refs/remotes/origin/{default}")
+
+    async def _land(self, name: str, label: str, ref: str) -> dict:
         dest, owner, repo_name = await self._repo(name)
         target = self.write_branch
         async with self._lock(dest.name):
             await self._fetch(dest, owner, repo_name)
-            source = (await self._git("rev-parse", "-q", "--verify", f"refs/heads/{branch}^{{commit}}", cwd=dest,
+            source = (await self._git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}", cwd=dest,
                                       check=False)).strip()
             if not source:
-                raise WorkspaceError(404, f"no local branch {branch} in {dest.name}")
+                raise WorkspaceError(404, f"no {'local branch' if ref.startswith('refs/heads/') else 'branch on GitHub'}"
+                                          f" {label} in {dest.name}")
             current = (await self._git("rev-parse", "-q", "--verify", f"refs/remotes/origin/{target}", cwd=dest,
                                        check=False)).strip()
-            result = {"name": dest.name, "source": f"{owner}/{repo_name}", "branch": branch, "published_to": target,
+            result = {"name": dest.name, "source": f"{owner}/{repo_name}", "branch": label, "published_to": target,
                       "link": f"https://github.com/{owner}/{repo_name}/tree/{target}"}
             if current and await self._is_ancestor(dest, source, current):
                 return {**result, "commit": current, "how": f"already on {target}; nothing to push"}
@@ -155,10 +170,10 @@ class Workspace:
                                        cwd=dest, check=False)
                 lines = tree.splitlines()
                 if len(lines) != 1:
-                    raise WorkspaceError(409, f"{branch} conflicts with {target} on GitHub in: "
+                    raise WorkspaceError(409, f"{label} conflicts with {target} on GitHub in: "
                                               f"{', '.join(lines[1:][:20]) or 'unknown files'}")
                 commit = (await self._git("commit-tree", lines[0], "-p", current, "-p", source, "-m",
-                                          f"Merge {branch} into {target}", cwd=dest, env=IDENTITY)).strip()
+                                          f"Merge {label} into {target}", cwd=dest, env=IDENTITY)).strip()
                 how = f"merged into {target}"
             # what GitHub's write branch gains (a new one: against the default branch)
             before = current or (await self._git("rev-parse", "-q", "--verify", "refs/remotes/origin/HEAD", cwd=dest,
