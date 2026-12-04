@@ -14,6 +14,13 @@ WB = "dev"
         ("PATCH", "/repos/o/r/git/refs/heads/dev", {"sha": "x", "force": False}),
         ("POST", "/repos/o/r/pulls", {"head": "dev", "base": "main"}),
         ("POST", "/repos/o/r/pulls", {"head": "o:dev", "base": "main"}),
+        ("POST", "/repos/o/r/issues", {"title": "t", "body": "b", "labels": ["type:epic"]}),
+        ("POST", "/repos/o/r/issues/12/comments", {"body": "b"}),
+        ("PATCH", "/repos/o/r/issues/12", {"body": "ticked", "labels": ["status:in-progress"]}),
+        ("PATCH", "/repos/o/r/issues/12", {"labels": ["status:in-pr"]}),
+        ("PATCH", "/repos/o/r/pulls/3", {"body": "Closes #1"}),
+        ("PATCH", "/repos/o/r/pulls/3", {"body": "Closes #1", "title": "Features built by the local coder"}),
+        ("POST", "/repos/o/r/issues/12/sub_issues", {"sub_issue_id": 99}),
     ],
 )
 def test_allowed_writes(method, path, body):
@@ -37,6 +44,18 @@ def test_allowed_writes(method, path, body):
         ("PATCH", "/repos/o/r", {"default_branch": "dev"}),
         ("POST", "/user/repos", {"name": "x"}),
         ("POST", "/repos/o/r/merges", {"base": "main", "head": "dev"}),
+        ("POST", "/repos/o/r/issues", {"title": "t", "assignees": ["x"]}),
+        ("PATCH", "/repos/o/r/issues/12", {"state": "closed"}),
+        ("PATCH", "/repos/o/r/issues/12", {"title": "renamed"}),
+        ("PATCH", "/repos/o/r/issues/12", {"labels": ["status:ready"], "state": "closed"}),
+        ("PATCH", "/repos/o/r/issues/12", {"assignees": ["x"]}),
+        ("PATCH", "/repos/o/r/issues/12", {}),
+        ("PATCH", "/repos/o/r/pulls/3", {"state": "closed"}),
+        ("PATCH", "/repos/o/r/pulls/3", {"body": "x", "base": "evil"}),
+        ("DELETE", "/repos/o/r/issues/12/sub_issue", {}),
+        ("PUT", "/repos/o/r/issues/12/lock", {}),
+        ("POST", "/repos/o/r/issues/12/comments", {"body": "b", "x": 1}),
+        ("POST", "/repos/o/r/issues/abc/comments", {"body": "b"}),
     ],
 )
 def test_blocked_writes(method, path, body):

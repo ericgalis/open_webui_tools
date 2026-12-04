@@ -3,12 +3,16 @@
 Holds the GitHub token so Open WebUI never does. Listens on :8000 on the Docker network only
 (no published port). The Open WebUI tool authenticates with a shared API key and the Open
 WebUI user id. Reads work on any branch; writes only ever touch WRITE_BRANCH.
+
+With WORKSPACE_API_KEY set, the coding-agent runner (not Open WebUI) can also clone repos into and fetch them in
+/fast/workspace, and publish a local branch to WRITE_BRANCH (app/workspace.py), with its own key.
 """
 
 import logging
 import os
 import secrets
 import sys
+from pathlib import Path
 
 import httpx
 import uvicorn
@@ -18,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from . import policy
 from .gh import GitHub, GitHubError
+from .workspace import Workspace, WorkspaceError
 
 log = logging.getLogger("github-tool")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -38,11 +43,18 @@ class Config:
             p.strip() for p in os.environ.get("BLOCKED_PATH_PREFIXES", ".github/workflows/").split(",") if p.strip()
         ]
         self.allowed_users = {u.strip() for u in os.environ.get("ALLOWED_OWUI_USER_IDS", "").split(",") if u.strip()}
+        self.workspace_key = os.environ.get("WORKSPACE_API_KEY", "")
+        # logins besides the token's own whose issues and comments the pipeline may act on (default: none)
+        self.trusted_authors = [a.strip() for a in os.environ.get("TRUSTED_AUTHORS", "").split(",") if a.strip()]
+        if self.workspace_key and len(self.workspace_key) < 32:
+            sys.exit("WORKSPACE_API_KEY must be at least 32 characters")
+        self.workspace_root = Path(os.environ.get("WORKSPACE", "/fast/workspace"))
 
 
 cfg = Config()
 http = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10))
 github = GitHub(http, cfg)
+workspace = Workspace(cfg.workspace_root, cfg.token, cfg.write_branch, tuple(cfg.blocked_prefixes))
 
 app = FastAPI(title="github-tool", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -55,6 +67,25 @@ def authorize(authorization: str = Header(""), x_owui_user_id: str = Header(""))
     if cfg.allowed_users and x_owui_user_id not in cfg.allowed_users:
         raise HTTPException(403, "this Open WebUI user is not allowed to use the GitHub tool")
     return x_owui_user_id
+
+
+def authorize_workspace(authorization: str = Header("")) -> None:
+    if not cfg.workspace_key:
+        raise HTTPException(503, "workspace endpoints are off: WORKSPACE_API_KEY is not set")
+    if not secrets.compare_digest(authorization.encode(), f"Bearer {cfg.workspace_key}".encode()):
+        raise HTTPException(401, "invalid api key")
+
+
+def authorize_issues(authorization: str = Header(""), x_owui_user_id: str = Header("")) -> str:
+    """Issue and pull-request endpoints take Open WebUI's key (with a user id) or the runner's workspace key."""
+    if cfg.workspace_key and secrets.compare_digest(authorization.encode(), f"Bearer {cfg.workspace_key}".encode()):
+        return "runner"
+    return authorize(authorization, x_owui_user_id)
+
+
+@app.exception_handler(WorkspaceError)
+async def _workspace_error(request: Request, exc: WorkspaceError):
+    return JSONResponse({"error": "workspace_error", "message": exc.message}, status_code=exc.status)
 
 
 @app.exception_handler(policy.PolicyError)
@@ -162,6 +193,7 @@ class PullRequestRequest(BaseModel):
     title: str
     body: str = ""
     draft: bool = False
+    closes: list[int] = []             # Feature issue numbers: "Closes #N" lines in the PR body
     requested_by: str | None = None
 
 
@@ -174,10 +206,110 @@ async def commit(req: CommitRequest, user: str = Depends(authorize)):
 
 
 @app.post("/v1/pull-request")
-async def pull_request(req: PullRequestRequest, user: str = Depends(authorize)):
+async def pull_request(req: PullRequestRequest, user: str = Depends(authorize_issues)):
     owner, repo = await github.resolve(req.repo)
-    result = await github.open_pull_request(owner, repo, req.title, req.body, req.draft, req.requested_by)
+    result = await github.open_pull_request(owner, repo, req.title, req.body, req.draft, req.requested_by, req.closes)
     log.info("owui user %s pull request %s/%s: %s", user, owner, repo, result.get("link"))
+    return result
+
+
+class IssueRequest(BaseModel):
+    repo: str
+    title: str
+    body: str = ""
+    labels: list[str] = []
+    parent: int | None = None          # an Epic's issue number: the new issue becomes its sub-issue
+    requested_by: str | None = None
+
+
+class IssueCommentRequest(BaseModel):
+    repo: str
+    number: int
+    body: str
+    requested_by: str | None = None
+
+
+@app.post("/v1/issue")
+async def create_issue(req: IssueRequest, user: str = Depends(authorize_issues)):
+    owner, repo = await github.resolve(req.repo)
+    result = await github.create_issue(owner, repo, req.title, req.body, req.labels, req.parent, req.requested_by)
+    log.info("owui user %s created issue %s/%s#%s", user, owner, repo, result["number"])
+    return result
+
+
+@app.post("/v1/issue/comment")
+async def comment_issue(req: IssueCommentRequest, user: str = Depends(authorize_issues)):
+    owner, repo = await github.resolve(req.repo)
+    return await github.comment_issue(owner, repo, req.number, req.body, req.requested_by)
+
+
+class IssueUpdateRequest(BaseModel):
+    repo: str
+    number: int
+    body: str | None = None            # replaces the whole body
+    labels: list[str] | None = None    # replaces all labels
+    requested_by: str | None = None
+
+
+@app.get("/v1/issue")
+async def get_issue(repo: str, number: int, user: str = Depends(authorize_issues)):
+    return await github.get_issue(*await github.resolve(repo), number)
+
+
+@app.get("/v1/issues")
+async def list_issues(repo: str, labels: str = "", state: str = "open", limit: int = Query(50, ge=1, le=200),
+                      user: str = Depends(authorize_issues)):
+    found = await github.list_issues(*await github.resolve(repo), [x for x in labels.split(",") if x], state, limit)
+    return {"results": found}
+
+
+@app.post("/v1/issue/update")
+async def update_issue(req: IssueUpdateRequest, user: str = Depends(authorize_issues)):
+    owner, repo = await github.resolve(req.repo)
+    result = await github.update_issue(owner, repo, req.number, req.body, req.labels, req.requested_by)
+    log.info("%s updated issue %s/%s#%s", user, owner, repo, req.number)
+    return result
+
+
+class CloneRequest(BaseModel):
+    repo: str
+    name: str | None = None
+
+
+class FetchRequest(BaseModel):
+    name: str
+
+
+class PublishRequest(BaseModel):
+    name: str
+    branch: str
+
+
+@app.post("/v1/workspace/clone")
+async def workspace_clone(req: CloneRequest, _: None = Depends(authorize_workspace)):
+    result = await workspace.clone(req.repo, req.name)
+    log.info("cloned %s into /fast/workspace/%s", result["source"], result["name"])
+    return result
+
+
+@app.post("/v1/workspace/fetch")
+async def workspace_fetch(req: FetchRequest, _: None = Depends(authorize_workspace)):
+    return await workspace.fetch(req.name)
+
+
+@app.post("/v1/workspace/sync")
+async def workspace_sync(req: FetchRequest, _: None = Depends(authorize_workspace)):
+    result = await workspace.sync(req.name)
+    log.info("synced %s of %s from %s: %s (%s)", result["published_to"], result["source"], result["branch"],
+             result["commit"], result["how"])
+    return result
+
+
+@app.post("/v1/workspace/publish")
+async def workspace_publish(req: PublishRequest, _: None = Depends(authorize_workspace)):
+    result = await workspace.publish(req.name, req.branch)
+    log.info("published %s of %s to %s: %s (%s)", req.branch, result["source"], result["published_to"],
+             result["commit"], result["how"])
     return result
 
 
