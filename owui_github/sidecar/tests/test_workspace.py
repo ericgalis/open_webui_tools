@@ -169,3 +169,53 @@ def test_publish_refuses_conflicts_blocked_paths_and_unknown_branches(github):
         with pytest.raises(policy.PolicyError):
             run(ws.publish("proj", bad))
     assert git(bare(ws), "rev-parse", "dev") == before
+
+
+def test_sync_brings_dev_up_to_the_default_branch_and_never_writes_it(github):
+    ws, upstream = github
+    clone = cloned(ws)
+    main_before = git(bare(ws), "rev-parse", "main")
+    assert run(ws.sync("proj"))["how"].startswith("already on dev")          # same commit
+    # main moves on (a merged PR): dev is only behind, so it fast-forwards
+    commit_file(upstream, "a.txt", "one", "merged")
+    git(upstream, "push", "-q", "origin", "main")
+    result = run(ws.sync("proj"))
+    assert (result["how"], result["branch"], result["published_to"]) == ("fast-forward", "main", "dev")
+    assert result["files"] == ["a.txt"]
+    assert git(bare(ws), "rev-parse", "dev") == git(bare(ws), "rev-parse", "main") != main_before
+    assert git(clone, "rev-parse", "origin/dev") == git(bare(ws), "rev-parse", "dev")
+    # dev has work of its own, and main moves again: a merge commit onto dev, main untouched
+    git(clone, "checkout", "-q", "-b", "qwen/job", "origin/dev")
+    commit_file(clone, "job.py", "x = 1\n", "job")
+    run(ws.publish("proj", "qwen/job"))
+    commit_file(upstream, "b.txt", "two", "merged again")
+    git(upstream, "push", "-q", "origin", "main")
+    main_tip = git(bare(ws), "rev-parse", "main")
+    result = run(ws.sync("proj"))
+    assert result["how"] == "merged into dev" and result["files"] == ["b.txt"]
+    tip = git(bare(ws), "rev-parse", "dev")
+    assert git(bare(ws), "rev-parse", f"{tip}^2") == main_tip
+    assert git(bare(ws), "rev-parse", "main") == main_tip
+    assert run(ws.sync("proj"))["how"].startswith("already on dev")          # dev now contains main
+
+
+def test_sync_refuses_conflicts_and_blocked_paths(github):
+    ws, upstream = github
+    ws.blocked_prefixes = [".github/workflows/"]
+    cloned(ws)
+    commit_file(upstream, "a.txt", "dev side", "a")
+    git(upstream, "push", "-q", "origin", "main:dev")
+    git(upstream, "checkout", "-q", "-b", "other", "main~1")
+    commit_file(upstream, "a.txt", "main side", "a")
+    git(upstream, "push", "-q", "-f", "origin", "other:main")
+    before = git(bare(ws), "rev-parse", "dev")
+    with pytest.raises(workspace.WorkspaceError) as e:
+        run(ws.sync("proj"))
+    assert e.value.status == 409 and "a.txt" in e.value.message
+    git(upstream, "fetch", "-q", "origin")
+    git(upstream, "checkout", "-q", "-B", "other", "origin/dev")
+    commit_file(upstream, ".github/workflows/x.yml", "on: push", "ci")
+    git(upstream, "push", "-q", "-f", "origin", "other:main")
+    with pytest.raises(policy.PolicyError):
+        run(ws.sync("proj"))
+    assert git(bare(ws), "rev-parse", "dev") == before
