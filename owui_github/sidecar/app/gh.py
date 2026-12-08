@@ -68,6 +68,15 @@ class GitHub:
             return None
         return r.content if raw else r.json()
 
+    async def put_file(self, owner: str, repo: str, path: str, body: dict):
+        """PUT a file's contents: the single write that is not to the write branch, used only by exceptions.py, which has already checked
+        that it is the exceptions repo's list. It is deliberately not reachable through `req`, whose policy would refuse it."""
+        headers = {"Authorization": f"Bearer {self.cfg.token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        r = await self.http.request("PUT", API + f"/repos/{owner}/{repo}/contents/{path}", json=body, headers=headers)
+        if r.status_code >= 400:
+            raise GitHubError(r.status_code, _error_message(r))
+        return r.json()
+
     async def login(self) -> str:
         if self._login is None:
             self._login = (await self.req("GET", "/user"))["login"]
@@ -465,12 +474,13 @@ class GitHub:
     async def comment_issue(self, owner: str, repo: str, number: int, body: str, requested_by: str | None) -> dict:
         if not body or not body.strip():
             raise policy.PolicyError("body is required")
-        text = body.strip() + (f"\n\n---\n_Posted via Open WebUI ({requested_by})._" if requested_by else "")
+        # always signed: a comment with no footer is the user's own, typed on github.com, and the only kind a command (exceptions.py) obeys
+        text = body.strip() + (f"\n\n---\n_Posted via Open WebUI ({requested_by})._" if requested_by else "\n\n---\n_Posted via github-tool._")
         c = await self.req("POST", f"/repos/{owner}/{repo}/issues/{int(number)}/comments", json={"body": text})
         return {"link": c["html_url"]}
 
 
-TYPE_LABELS = {"type:epic", "type:feature"}
+TYPE_LABELS = {"type:epic", "type:feature", "type:decision"}
 STATUS_LABELS = {"status:draft", "status:review", "status:ready", "status:in-progress", "status:in-pr", "status:needs-you", "status:done"}
 
 

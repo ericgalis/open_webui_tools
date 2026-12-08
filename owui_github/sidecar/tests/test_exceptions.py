@@ -1,0 +1,225 @@
+"""Accepting a risk by comment: the commands, what they may and may not do, and the one file write."""
+
+import asyncio
+import base64
+import json
+import types
+from datetime import date
+
+import httpx
+import pytest
+
+from app import policy
+from app.exceptions import Exceptions, check, command, decision, lines_for, present
+from app.gh import GitHub
+
+TODAY = date(2026, 12, 8)
+REASON = "no fixed docker release exists today and the sandbox that runs it is isolated from the network"
+ITEMS = [{"id": "CVE-2026-1", "where": "busybox 1.37 in image docker:29.10.0-dind; no fixed image exists yet"},
+         {"id": "CVE-2026-2", "where": "golang.org/x/net v0.55 in image docker:29.10.0-dind; no fixed image exists yet"}]
+
+
+def body(items=ITEMS, file="package-exceptions.txt"):
+    return "## Decision\n\ntext\n\n<!-- decision " + json.dumps({"file": file, "items": items}) + " -->\n"
+
+
+FOOTER = "\n\n---\n_Posted via Open WebUI (runner)._"
+
+
+class FakeGitHub:
+    """Issues, comments and the exceptions repo's contents API."""
+
+    def __init__(self, issue_body=None, comments=(), labels=("type:decision", "status:needs-you"), file=None, state="open", author="me"):
+        self.issue = {"number": 7, "title": "Decision: x", "state": state, "html_url": "u", "body": issue_body if issue_body is not None else body(),
+                      "labels": [{"name": x} for x in labels], "user": {"login": author}}
+        self.comments = [dict(c) for c in comments]
+        self.file, self.sha, self.writes, self.n = file, "s1", [], 100
+
+    def __call__(self, r: httpx.Request) -> httpx.Response:
+        m, p = r.method, r.url.path
+        b = json.loads(r.content) if r.content else None
+        if (m, p) == ("GET", "/user"):
+            return httpx.Response(200, json={"login": "me"})
+        if (m, p) == ("GET", "/repos/me/proj"):
+            return httpx.Response(200, json={"default_branch": "main", "archived": False})
+        if (m, p) == ("GET", "/repos/me/security"):
+            return httpx.Response(200, json={"default_branch": "trunk", "archived": False})
+        if (m, p) == ("GET", "/repos/me/proj/issues/7"):
+            return httpx.Response(200, json=self.issue)
+        if (m, p) == ("GET", "/repos/me/proj/issues/7/comments"):
+            return httpx.Response(200, json=self.comments)
+        if (m, p) == ("POST", "/repos/me/proj/issues/7/comments"):
+            self.n += 1
+            self.comments.append({"id": self.n, "user": {"login": "me"}, "body": b["body"], "created_at": "t"})
+            self.writes.append(("comment", b["body"]))
+            return httpx.Response(201, json={"html_url": "c"})
+        if (m, p) == ("PATCH", "/repos/me/proj/issues/7"):
+            self.issue["labels"] = [{"name": x} for x in b["labels"]]
+            self.writes.append(("labels", b["labels"]))
+            return httpx.Response(200, json={**self.issue, "number": 7})
+        if (m, p) == ("GET", "/repos/me/security/contents/package-exceptions.txt"):
+            if self.file is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"content": base64.b64encode(self.file.encode()).decode(), "sha": self.sha})
+        if (m, p) == ("PUT", "/repos/me/security/contents/package-exceptions.txt"):
+            self.writes.append(("put", b))
+            self.file, self.sha = base64.b64decode(b["content"]).decode(), "s2"
+            return httpx.Response(200, json={"commit": {"sha": "c"}})
+        return httpx.Response(500, json={"message": f"unexpected {m} {p}"})
+
+
+def human(id_, text):
+    return {"id": id_, "user": {"login": "me"}, "body": text, "created_at": "t"}
+
+
+def make(fake, exceptions_repo="me/security"):
+    cfg = types.SimpleNamespace(token="t", write_branch="dev", trusted_authors=[], exceptions_repo=exceptions_repo)
+    http = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+    gh = GitHub(http, cfg)
+    return Exceptions(gh, cfg, today=lambda: TODAY), http
+
+
+def run(fake, number=7, **kw):
+    ex, http = make(fake, **kw)
+    async def go():
+        try:
+            return await ex.apply("me/proj", number)
+        finally:
+            await http.aclose()
+    return asyncio.run(go())
+
+
+def test_the_decision_line_is_read_and_checked():
+    assert decision(body())["items"][0]["id"] == "CVE-2026-1"
+    for bad in (body(file="allowlist.txt"), body(items=[]), body(items=[{"id": "MAL-1", "where": "x"}]), body(items=[{"id": "x y", "where": "x"}]),
+                body(items=[{"id": "CVE-1", "where": "a\nb"}]), "no marker", body() + body()):
+        assert decision(bad) is None, bad
+
+
+def test_a_command_needs_ids_days_and_a_real_reason():
+    known = ["CVE-2026-1", "CVE-2026-2"]
+    ok = lambda text: check(command(text), known)      # noqa: E731
+    assert ok(f"/accept all 30d {REASON}") == (known, 30, REASON)
+    assert ok(f"/accept CVE-2026-2 7d {REASON}")[0] == ["CVE-2026-2"]
+    for text, why in ((f"/accept all 91d {REASON}", "91d is not allowed"), (f"/accept all 0d {REASON}", "0d is not allowed"),
+                      ("/accept all 30d too short", "at least 8 words"), (f"/accept all 30d <why> {REASON}", "placeholder"),
+                      (f"/accept CVE-9 30d {REASON}", "not on this issue's list"), (f"/accept CVE-2026-1,CVE-2026-1 30d {REASON}", "name the ids")):
+        with pytest.raises(ValueError, match=why):
+            ok(text)
+    assert command("please accept this") is None
+    assert command(f"hello\n/accept all 30d {REASON}\nthanks") is not None        # the line may sit among others
+
+
+def test_lines_follow_the_files_format_and_the_parser_would_take_them():
+    lines = lines_for(ITEMS, ["CVE-2026-1"], date(2027, 1, 7), REASON)
+    assert lines == [f"CVE-2026-1  2027-01-07  busybox 1.37 in image docker:29.10.0-dind; no fixed image exists yet; {REASON}"]
+    assert present("# c\nCVE-2026-1  2027-01-07  x\n\nGHSA-1 2027-01-01 y\n") == {"CVE-2026-1", "GHSA-1"}
+
+
+def test_the_users_comment_appends_the_lines_and_the_answer_is_posted():
+    fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file="# existing\nCVE-OLD  2027-02-01  x; y z a b\n")
+    out = run(fake)
+    put = [w for k, w in fake.writes if k == "put"][0]
+    text = base64.b64decode(put["content"]).decode()
+    assert text.startswith("# existing\nCVE-OLD  2027-02-01  x; y z a b\nCVE-2026-1  2027-01-07  busybox 1.37")
+    assert (put["branch"], put["sha"]) == ("trunk", "s1")                         # the repo's own default branch, on the file as read
+    assert "decision #7, comment 1" in put["message"]
+    assert out["applied"] and out["left"] == ["CVE-2026-2"] and out["answered"] == [1]
+    answer = [w for k, w in fake.writes if k == "comment"][0]
+    assert "<!-- accepted 1 -->" in answer and "until 2027-01-07" in answer
+    assert "\n---\n_Posted via " in answer                                          # signed, so it can never be taken for a command
+    assert not [w for k, w in fake.writes if k == "labels"]                        # one id is still open: not done yet
+
+
+def test_everything_accepted_marks_the_issue_done_and_never_closes_it():
+    fake = FakeGitHub(comments=[human(1, f"/accept all 30d {REASON}")])
+    run(fake)
+    assert [w for k, w in fake.writes if k == "labels"] == [["type:decision", "status:done"]]
+    assert fake.file.count("\n") == 2                                              # a file that did not exist is created
+
+
+def test_a_comment_is_applied_once_and_a_second_run_changes_nothing():
+    fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")])
+    run(fake)
+    writes = len(fake.writes)
+    again = run(fake)
+    assert again["applied"] == [] and again["answered"] == [] and len(fake.writes) == writes
+
+
+def test_an_id_already_in_the_file_is_not_added_twice():
+    fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file="CVE-2026-1  2027-03-01  already; here and so on\n")
+    out = run(fake)
+    assert out["applied"] == [] and not [k for k, _ in fake.writes if k == "put"]
+    assert "already in the file" in [w for k, w in fake.writes if k == "comment"][0]
+
+
+def test_a_bad_command_is_answered_and_changes_nothing():
+    fake = FakeGitHub(comments=[human(1, "/accept all 365d because I said so and that is all there is to it ok")])
+    out = run(fake)
+    assert out["applied"] == [] and not [k for k, _ in fake.writes if k == "put"]
+    assert "Not applied: 365d is not allowed" in [w for k, w in fake.writes if k == "comment"][0]
+
+
+def test_a_comment_the_tool_posted_is_never_a_command():
+    # the runner, the audit and the Product Owner all write as the user's account: only a footer-less comment is the user's own
+    for footer in (FOOTER, "\n\n---\n_Posted via github-tool._"):
+        fake = FakeGitHub(comments=[human(1, f"/accept all 30d {REASON}{footer}")])
+        out = run(fake)
+        assert out["applied"] == [] and fake.writes == [], footer
+
+
+def test_a_stranger_cannot_accept_anything():
+    c = human(1, f"/accept all 30d {REASON}")
+    c["user"] = {"login": "stranger"}
+    fake = FakeGitHub(comments=[c])
+    assert run(fake)["applied"] == [] and fake.writes == []
+
+
+def test_only_a_decision_issue_from_a_trusted_author_and_only_when_configured():
+    for fake in (FakeGitHub(labels=("type:feature",)), FakeGitHub(author="stranger"), FakeGitHub(state="closed"),
+                 FakeGitHub(issue_body="no marker"), FakeGitHub(issue_body=body(file="allowlist.txt"))):
+        with pytest.raises(policy.PolicyError):
+            run(fake)
+    with pytest.raises(policy.PolicyError, match="EXCEPTIONS_REPO is not set"):
+        run(FakeGitHub(comments=[human(1, f"/accept all 30d {REASON}")]), exceptions_repo="")
+
+
+def test_the_write_is_refused_for_any_other_repo_or_file():
+    ex, http = make(FakeGitHub())
+
+    async def go():
+        try:
+            for owner, repo, path in (("me", "proj", "package-exceptions.txt"), ("me", "security", "allowlist.txt"),
+                                      ("me", "security", ".github/workflows/x.yml")):
+                with pytest.raises(policy.PolicyError):
+                    await ex.put(owner, repo, path, "x", None, "m")
+        finally:
+            await http.aclose()
+    asyncio.run(go())
+
+
+@pytest.fixture
+def main(monkeypatch):
+    import sys
+    for k, v in dict(GITHUB_TOKEN="t", SIDECAR_API_KEY="k" * 40, WORKSPACE_API_KEY="w" * 40, EXCEPTIONS_REPO="me/security").items():
+        monkeypatch.setenv(k, v)
+    sys.modules.pop("app.main", None)
+    import app.main as m
+    yield m
+    sys.modules.pop("app.main", None)
+
+
+def test_only_the_audits_key_may_apply_or_make_a_decision_issue(main):
+    from fastapi.testclient import TestClient
+    client = TestClient(main.app)
+    call = {"repo": "me/proj", "number": 7}
+    assert client.post("/v1/exceptions/apply", json=call).status_code == 401
+    assert client.post("/v1/exceptions/apply", json=call, headers={"Authorization": "Bearer " + "k" * 40, "X-OWUI-User-Id": "u"}).status_code == 401
+    made = client.post("/v1/issue", json={"repo": "me/proj", "title": "t", "labels": ["type:decision"]},
+                       headers={"Authorization": "Bearer " + "k" * 40, "X-OWUI-User-Id": "u"})
+    assert made.status_code == 400 and "only for the audit" in made.json()["message"]
+    relabel = client.post("/v1/issue/update", json={"repo": "me/proj", "number": 7, "labels": ["type:decision"]},
+                          headers={"Authorization": "Bearer " + "k" * 40, "X-OWUI-User-Id": "u"})
+    assert relabel.status_code == 400
+    assert main.only_runner("runner", ["type:decision"]) is None               # the workspace key passes this check
+    assert main.only_runner("u", ["type:feature"]) is None

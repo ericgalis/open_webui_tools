@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import policy
+from .exceptions import Exceptions
 from .gh import GitHub, GitHubError
 from .workspace import Workspace, WorkspaceError
 
@@ -49,12 +50,17 @@ class Config:
         if self.workspace_key and len(self.workspace_key) < 32:
             sys.exit("WORKSPACE_API_KEY must be at least 32 characters")
         self.workspace_root = Path(os.environ.get("WORKSPACE", "/fast/workspace"))
+        # the private repo whose package-exceptions.txt a Decision issue's /accept comment may append to (owner/name; empty = off)
+        self.exceptions_repo = os.environ.get("EXCEPTIONS_REPO", "").strip()
+        if self.exceptions_repo:
+            policy.split_repo(self.exceptions_repo, "")
 
 
 cfg = Config()
 http = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10))
 github = GitHub(http, cfg)
 workspace = Workspace(cfg.workspace_root, cfg.token, cfg.write_branch, tuple(cfg.blocked_prefixes))
+exceptions = Exceptions(github, cfg)
 
 app = FastAPI(title="github-tool", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -229,8 +235,15 @@ class IssueCommentRequest(BaseModel):
     requested_by: str | None = None
 
 
+def only_runner(user: str, labels) -> None:
+    """A Decision issue is what lets a comment change the exceptions file, so only the runner's key (the audit) may make or label one."""
+    if "type:decision" in (labels or []) and user != "runner":
+        raise policy.PolicyError("the type:decision label is only for the audit")
+
+
 @app.post("/v1/issue")
 async def create_issue(req: IssueRequest, user: str = Depends(authorize_issues)):
+    only_runner(user, req.labels)
     owner, repo = await github.resolve(req.repo)
     result = await github.create_issue(owner, repo, req.title, req.body, req.labels, req.parent, req.requested_by)
     log.info("owui user %s created issue %s/%s#%s", user, owner, repo, result["number"])
@@ -265,9 +278,24 @@ async def list_issues(repo: str, labels: str = "", state: str = "open", limit: i
 
 @app.post("/v1/issue/update")
 async def update_issue(req: IssueUpdateRequest, user: str = Depends(authorize_issues)):
+    only_runner(user, req.labels)
     owner, repo = await github.resolve(req.repo)
     result = await github.update_issue(owner, repo, req.number, req.body, req.labels, req.requested_by)
     log.info("%s updated issue %s/%s#%s", user, owner, repo, req.number)
+    return result
+
+
+class ExceptionsRequest(BaseModel):
+    repo: str
+    number: int
+
+
+@app.post("/v1/exceptions/apply")
+async def apply_exceptions(req: ExceptionsRequest, _: None = Depends(authorize_workspace)):
+    """Apply the user's new `/accept` comments on one Decision issue (exceptions.py). Only the workspace key may ask."""
+    result = await exceptions.apply(req.repo, req.number)
+    if result["applied"]:
+        log.info("exceptions: %d line(s) added for %s#%s", len(result["applied"]), req.repo, req.number)
     return result
 
 

@@ -114,8 +114,29 @@ Used by the Issues tool (`../issues.json`) and the runner. Open WebUI's key plus
 Rules, in the sidecar so a leaked key or a prompt injection cannot go further:
 
 - **Trust.** Only issues and comments written by the account behind the token (plus `TRUSTED_AUTHORS`, default none) are handed on. On a public repo anyone can write an issue; their text is replaced by a placeholder, they do not appear in lists, and they cannot be updated.
-- **Labels.** `type:epic`, `type:feature` and `status:draft|review|ready|in-progress|in-pr|needs-you|done` are the only `type:` and `status:` labels; others are free text.
+- **Labels.** `type:epic`, `type:feature`, `type:decision` and `status:draft|review|ready|in-progress|in-pr|needs-you|done` are the only `type:` and `status:` labels; others are free text. Only the workspace key (the audit) can create or label a `type:decision` issue.
+- **Every comment is signed.** The tool appends a footer (`_Posted via ..._`) to every comment it posts, whoever asked. The account behind the token also writes the runner's, the audit's and the Product Owner's comments, so a comment without the footer is the user's own, typed on github.com, and the only kind that is ever a command (below).
 - **No closing.** The sidecar never closes, reopens, retitles, assigns, locks, transfers or deletes an issue; merging a PR that says `Closes #N` closes it.
+
+## Accepting a risk by comment
+
+The supply-chain audit opens a `Decision:` issue (`type:decision`) for findings that have no fix yet. Its last line names exactly what can be
+accepted, e.g. `<!-- decision {"file":"package-exceptions.txt","items":[{"id":"CVE-2026-1","where":"..."}]} -->`. The user answers with one
+comment line on github.com:
+
+    /accept CVE-2026-1,CVE-2026-2 30d the sandbox is isolated and the vulnerable code is not reachable from anything it runs
+    /accept all 30d <reason>
+
+and the audit, which polls open Decision issues, calls `POST /v1/exceptions/apply {"repo", "number"}` (workspace key only). The sidecar
+checks the comment, appends one line per id to `package-exceptions.txt` in `EXCEPTIONS_REPO` (on that repo's default branch: the single
+write the tool makes outside its write branch, in `app/exceptions.py`), and answers on the issue with `<!-- accepted <comment id> -->`.
+
+- Only the user's own comment counts (no footer, trusted author), and only ids the issue's own line lists. Only `package-exceptions.txt`,
+  never Harbor's `allowlist.txt` (that one decides what Harbor lets in), never `MAL-*`.
+- At most 90 days at a time (comment again to renew), a reason of at least 8 words, no `<...>` placeholders.
+- A comment is applied once; an id already in the file is not added twice; when every id is accepted the issue gets `status:done` (it is
+  never closed: close it yourself).
+- Off unless `EXCEPTIONS_REPO` (`owner/name`) is set. The token needs Contents: read and write on that repo.
 
 ## Limits
 
