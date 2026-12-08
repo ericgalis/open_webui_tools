@@ -25,6 +25,7 @@ Written as end-to-end checks that run against the stack in the dev sandbox (`<st
 
 ## Stacks affected
 - `stack_name`: why it changes. Every stack that must be deployed after this is merged.
+- A **new** stack ships its own tests: `<stack>/test/compose.test.yml`, `<stack>/test/.env.test.example` and `<stack>/test/e2e.sh`, and `dev_sandbox/stack-test.sh <stack>` passes. Put those files in the Tasks and the end-to-end checks in the Acceptance checks. The gates refuse a new stack without them (only the user can exempt a stack, in `.agent/stack-tests.json`).
 
 ## Not in scope
 - What someone might expect but this Feature does not do.
