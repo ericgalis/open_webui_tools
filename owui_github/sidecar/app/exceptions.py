@@ -55,7 +55,7 @@ def decision(body: str) -> dict | None:
                 and isinstance(i.get("where"), str) and 0 < len(i["where"]) <= 200 and "\n" not in i["where"]):
             return None
         out.append({"id": i["id"], "where": i["where"].strip()})
-    return {"file": d["file"], "items": out}
+    return {"file": d["file"], "items": out, "renew": d.get("renew") is True}
 
 
 def command(text: str) -> re.Match | None:
@@ -97,6 +97,20 @@ def present(text: str) -> set[str]:
         if line and not line.startswith("#"):
             out.add(line.split(None, 1)[0])
     return out
+
+
+def renew_lines(text: str, ids: list[str], expires: date, reason: str, today: date) -> tuple[str, list[str]]:
+    """(the file with those ids' lines given a later expiry, the new lines). The old reason stays, followed by the renewal and its own reason.
+    A line that already runs longer, and an id that is not in the file, are left alone."""
+    changed, out = [], []
+    for raw in (text or "").splitlines():
+        parts = raw.strip().split(None, 2)
+        if len(parts) == 3 and parts[0] in ids and not raw.lstrip().startswith("#") and re.fullmatch(r"\d{4}-\d{2}-\d{2}", parts[1]) \
+                and date.fromisoformat(parts[1]) < expires:
+            raw = f"{parts[0]}  {expires.isoformat()}  {parts[2]} | renewed {today.isoformat()}: {reason}"
+            changed.append(raw)
+        out.append(raw)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else ""), changed
 
 
 class Exceptions:
@@ -144,16 +158,26 @@ class Exceptions:
             try:
                 ids, days, reason = check(m, todo)
                 text, sha = await self._read(eo, er, marker["file"])
-                have = present(text)
-                ids = [i for i in ids if i not in have]
-                lines = lines_for(marker["items"], ids, self.today() + timedelta(days=days), reason)
-                if lines:
-                    new = text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n"
-                    await self.put(eo, er, marker["file"], new, sha, f"Accept {', '.join(ids)} for {days} days (decision #{number}, comment {c['id']})")
-                accepted.update(ids)
-                out["applied"] += lines
-                say = (f"Accepted for {days} days, until {(self.today() + timedelta(days=days)).isoformat()}:\n\n"
-                       + "\n".join(f"- `{ln}`" for ln in lines) if lines else "Nothing to add: those ids are already in the file.")
+                until = self.today() + timedelta(days=days)
+                if marker["renew"]:       # a renewal: the lines are already in the file, and get a later date
+                    new, lines = renew_lines(text, ids, until, reason, self.today())
+                    if lines:
+                        await self.put(eo, er, marker["file"], new, sha, f"Renew {', '.join(ids)} for {days} days (decision #{number}, comment {c['id']})")
+                    accepted.update(ids)
+                    out["applied"] += lines
+                    say = (f"Renewed until {until.isoformat()}:\n\n" + "\n".join(f"- `{ln}`" for ln in lines) if lines
+                           else "Nothing to renew: those lines are gone from the file, or already run past that date.")
+                else:
+                    have = present(text)
+                    ids = [i for i in ids if i not in have]
+                    lines = lines_for(marker["items"], ids, until, reason)
+                    if lines:
+                        new = text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n"
+                        await self.put(eo, er, marker["file"], new, sha, f"Accept {', '.join(ids)} for {days} days (decision #{number}, comment {c['id']})")
+                    accepted.update(ids)
+                    out["applied"] += lines
+                    say = (f"Accepted for {days} days, until {until.isoformat()}:\n\n"
+                           + "\n".join(f"- `{ln}`" for ln in lines) if lines else "Nothing to add: those ids are already in the file.")
             except ValueError as e:
                 say = f"Not applied: {e}."
             await self.github.comment_issue(owner, repo, number, f"{say}\n\n<!-- accepted {c['id']} -->", "exceptions")

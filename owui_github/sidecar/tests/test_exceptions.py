@@ -19,8 +19,8 @@ ITEMS = [{"id": "CVE-2026-1", "where": "busybox 1.37 in image docker:29.10.0-din
          {"id": "CVE-2026-2", "where": "golang.org/x/net v0.55 in image docker:29.10.0-dind; no fixed image exists yet"}]
 
 
-def body(items=ITEMS, file="package-exceptions.txt"):
-    return "## Decision\n\ntext\n\n<!-- decision " + json.dumps({"file": file, "items": items}) + " -->\n"
+def body(items=ITEMS, file="package-exceptions.txt", renew=False):
+    return "## Decision\n\ntext\n\n<!-- decision " + json.dumps({"file": file, "items": items, **({"renew": True} if renew else {})}) + " -->\n"
 
 
 FOOTER = "\n\n---\n_Posted via Open WebUI (runner)._"
@@ -235,3 +235,29 @@ def test_only_the_audits_key_may_apply_or_make_a_decision_issue(main):
     assert relabel.status_code == 400
     assert main.only_runner("runner", ["type:decision"]) is None               # the workspace key passes this check
     assert main.only_runner("u", ["type:feature"]) is None
+
+
+RENEWAL = "# header\nCVE-2026-1  2026-12-20  busybox in image x; old reason one\nCVE-2026-2  2027-06-01  net in image x; old reason two\nCVE-OTHER  2026-12-21  y; z\n"
+
+
+def test_a_renewal_moves_the_date_later_keeps_the_old_reason_and_closes_the_issue():
+    fake = FakeGitHub(issue_body=body(renew=True), comments=[human(1, f"/accept all 30d {REASON}")], file=RENEWAL)
+    out = run(fake)
+    text = base64.b64decode([w for k, w in fake.writes if k == "put"][0]["content"]).decode().splitlines()
+    assert text[1] == f"CVE-2026-1  2027-01-07  busybox in image x; old reason one | renewed 2026-12-08: {REASON}"
+    assert text[2] == "CVE-2026-2  2027-06-01  net in image x; old reason two"          # already runs longer: untouched
+    assert text[3] == "CVE-OTHER  2026-12-21  y; z" and text[0] == "# header"            # nothing else changes
+    assert out["left"] == [] and [w for k, w in fake.writes if k == "state"] == [("closed", "completed")]
+
+
+def test_a_renewal_of_lines_that_are_gone_changes_nothing_and_says_so():
+    fake = FakeGitHub(issue_body=body(renew=True), comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file="# only\n")
+    run(fake)
+    assert not [w for k, w in fake.writes if k == "put"]
+    assert "Nothing to renew" in [w for k, w in fake.writes if k == "comment"][0]
+
+
+def test_without_the_renew_flag_present_lines_are_not_touched():
+    fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file=RENEWAL)
+    run(fake)
+    assert not [w for k, w in fake.writes if k == "put"]
