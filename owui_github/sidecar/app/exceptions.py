@@ -124,6 +124,9 @@ class Exceptions:
         issue = await self.github.get_issue(owner, repo, number)
         if "type:decision" not in issue["labels"] or not issue["trusted"] or issue["state"] != "open":
             raise policy.PolicyError(f"#{number} is not an open Decision issue written by a trusted author")
+        if "status:done" in issue["labels"]:        # answered earlier: it is finished, so it is closed (older ones were left open)
+            await self.github.update_issue(owner, repo, number, None, None, "exceptions", close=True)
+            return {"applied": [], "answered": [], "left": [], "closed": True}
         marker = decision(issue["body"])
         if not marker:
             raise policy.PolicyError(f"#{number} carries no valid decision line")
@@ -158,7 +161,8 @@ class Exceptions:
         out["left"] = [k for k in known if k not in accepted]
         if not out["left"] and out["answered"] and "status:done" not in issue["labels"]:
             keep = [x for x in issue["labels"] if not x.startswith("status:")]
-            await self.github.update_issue(owner, repo, number, None, keep + ["status:done"], "exceptions")
+            await self.github.update_issue(owner, repo, number, None, keep + ["status:done"], "exceptions", close=True)
+            out["closed"] = True
         return out
 
     async def put(self, owner, repo, path, text, sha, message):

@@ -54,8 +54,12 @@ class FakeGitHub:
             self.writes.append(("comment", b["body"]))
             return httpx.Response(201, json={"html_url": "c"})
         if (m, p) == ("PATCH", "/repos/me/proj/issues/7"):
-            self.issue["labels"] = [{"name": x} for x in b["labels"]]
-            self.writes.append(("labels", b["labels"]))
+            if "labels" in b:
+                self.issue["labels"] = [{"name": x} for x in b["labels"]]
+                self.writes.append(("labels", b["labels"]))
+            if b.get("state"):
+                self.issue["state"] = b["state"]
+                self.writes.append(("state", (b["state"], b.get("state_reason"))))
             return httpx.Response(200, json={**self.issue, "number": 7})
         if (m, p) == ("GET", "/repos/me/security/contents/package-exceptions.txt"):
             if self.file is None:
@@ -131,11 +135,19 @@ def test_the_users_comment_appends_the_lines_and_the_answer_is_posted():
     assert not [w for k, w in fake.writes if k == "labels"]                        # one id is still open: not done yet
 
 
-def test_everything_accepted_marks_the_issue_done_and_never_closes_it():
+def test_everything_accepted_marks_the_issue_done_and_closes_it():
     fake = FakeGitHub(comments=[human(1, f"/accept all 30d {REASON}")])
     run(fake)
     assert [w for k, w in fake.writes if k == "labels"] == [["type:decision", "status:done"]]
+    assert [w for k, w in fake.writes if k == "state"] == [("closed", "completed")]
     assert fake.file.count("\n") == 2                                              # a file that did not exist is created
+
+
+def test_a_decision_already_done_but_still_open_is_closed():
+    fake = FakeGitHub(labels=("type:decision", "status:done"))
+    out = run(fake)
+    assert out["closed"] and [w for k, w in fake.writes if k == "state"] == [("closed", "completed")]
+    assert not [w for k, w in fake.writes if k in ("put", "comment")]
 
 
 def test_a_comment_is_applied_once_and_a_second_run_changes_nothing():

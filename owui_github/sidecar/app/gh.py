@@ -451,9 +451,9 @@ class GitHub:
         return out[:limit]
 
     async def update_issue(self, owner: str, repo: str, number: int, body: str | None, labels: list[str] | None,
-                           requested_by: str | None) -> dict:
-        """Change an issue's body and/or replace its labels. Only issues from trusted authors."""
-        if body is None and labels is None:
+                           requested_by: str | None, close: bool = False) -> dict:
+        """Change an issue's body and/or replace its labels, and close it as completed when asked. Only issues from trusted authors."""
+        if body is None and labels is None and not close:
             raise policy.PolicyError("nothing to change: give body or labels")
         trusted = await self.trusted_authors()
         i = await self.req("GET", f"/repos/{owner}/{repo}/issues/{int(number)}")
@@ -468,6 +468,8 @@ class GitHub:
             payload["body"] = body.strip()
         if labels is not None:
             payload["labels"] = [check_label(x) for x in labels]
+        if close:
+            payload.update(state="closed", state_reason="completed")
         r = await self.req("PATCH", f"/repos/{owner}/{repo}/issues/{int(number)}", json=payload)
         return {"number": r["number"], "link": r["html_url"], "labels": [x["name"] for x in r.get("labels", [])]}
 
