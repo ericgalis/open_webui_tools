@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12.15-slim@sha256:e8a38829209aea82774882e5157e1f7c3e8c8393ff53a697b3580896e57f345c
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # git for the workspace clone/fetch endpoints
 RUN apt-get update && apt-get install -y --no-install-recommends git \
