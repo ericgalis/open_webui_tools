@@ -172,6 +172,16 @@ def test_get_issue_hides_what_untrusted_authors_wrote():
         run(make(FakeGitHub()).get_issue("me", "proj", 77))          # a pull request
 
 
+def test_an_issue_view_says_why_it_was_closed():
+    class Closed(FakeGitHub):
+        @staticmethod
+        def issue(n, author, labels, pr=False, sub=False):
+            return {**FakeGitHub.issue(n, author, labels, pr, sub), "state": "closed", "state_reason": "not_planned"}
+    out = run(make(Closed()).get_issue("me", "proj", 1))
+    assert (out["state"], out["state_reason"]) == ("closed", "not_planned")
+    assert run(make(FakeGitHub()).get_issue("me", "proj", 1))["state_reason"] is None
+
+
 def test_list_issues_keeps_trusted_authors_and_skips_pull_requests():
     out = run(make(FakeGitHub()).list_issues("me", "proj", ["type:epic"], "open", 50))
     assert [i["number"] for i in out] == [1]

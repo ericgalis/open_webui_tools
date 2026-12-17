@@ -403,7 +403,7 @@ class GitHub:
         ok = author.lower() in trusted
         out = {"number": i["number"], "title": i["title"], "state": i["state"], "link": i["html_url"],
                "labels": [x["name"] for x in i.get("labels", [])], "author": author, "trusted": ok,
-               "updated_at": i.get("updated_at")}
+               "updated_at": i.get("updated_at"), "state_reason": i.get("state_reason")}
         parent = i.get("parent_issue_url")
         out["parent"] = int(parent.rsplit("/", 1)[1]) if parent else None
         if full:
