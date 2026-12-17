@@ -5,6 +5,14 @@
 set -eu
 cd "$(dirname "$0")"
 stack="${HEALTH_STACK_DIR:-/bulk/virtualdisks/docker/compose/health}"
+# This needs the compose repo's health stack and the Open WebUI image from ghcr.io. The dev sandbox has neither (no compose checkout, and it
+# reaches Docker Hub only through Harbor's mirror), so there the script says so and exits 77 ("skipped"), which the runner's gates do not
+# count as a failure; run it on the host before deploying a change to these tools.
+IMAGE="${OWUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+if [ ! -d "$stack" ]; then echo "skipped: the health stack is not at $stack (set HEALTH_STACK_DIR)"; exit 77; fi
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1 && ! docker pull -q "$IMAGE" >/dev/null 2>&1; then
+  echo "skipped: $IMAGE cannot be pulled here"; exit 77
+fi
 net="owui-health-test-$$"
 pw="test-$$"
 cleanup() { docker rm -f "$net-db" >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
@@ -26,5 +34,5 @@ docker run --rm --network "$net" -v "$PWD/tests:/seed:ro" -e PYTHONPATH=/app -e 
 
 docker run --rm --network "$net" --entrypoint sh -v "$PWD:/src:ro" \
   -e HEALTH_TEST_RO_DSN="postgresql://health_tester_ro:ro@$net-db:5432/health_tester" -e PYTHONDONTWRITEBYTECODE=1 \
-  ghcr.io/open-webui/open-webui:main -c \
+  "$IMAGE" -c \
   "pip install -q --disable-pip-version-check pytest==9.1.1 >/dev/null 2>&1; cd /src && python -m pytest -q -p no:cacheprovider --rootdir=/tmp tests $*"
