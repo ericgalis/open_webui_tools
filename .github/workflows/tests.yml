@@ -1,0 +1,47 @@
+# The tests of each tool and sidecar, on every push and PR. Actions are pinned by commit; nothing here holds a secret.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: unit (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [owui_github/sidecar, owui_google_reader/sidecar, owui_issues]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: test
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          DIR: ${{ matrix.dir }}
+        run: |
+          pip install -q pytest==8.3.4
+          if [ -f "$DIR/requirements.lock" ]; then pip install -q --require-hashes --no-deps -r "$DIR/requirements.lock"; fi
+          cd "$DIR" && python -m pytest -q -p no:cacheprovider tests
+
+  health:
+    name: owui_health (skips without the compose repo's health stack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: test
+        # run_tests.sh needs the compose repo's health stack (a private repo); without it, it says so and exits 77 (skipped)
+        run: sh owui_health/run_tests.sh || [ $? -eq 77 ]
