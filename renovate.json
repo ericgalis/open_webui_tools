@@ -1,0 +1,120 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Dry run next to the supply-chain audit (docker_compose_home_servers: docs/renovate.md): nothing is opened until it is ticked on the Dependency Dashboard.",
+  "extends": [
+    "config:recommended",
+    "docker:pinDigests",
+    ":dependencyDashboard"
+  ],
+  "dependencyDashboard": {
+    "title": "Renovate: dependency dashboard (dry run next to the audit)"
+  },
+  "dependencyDashboardApproval": true,
+  "minimumReleaseAge": "14 days",
+  "internalChecksFilter": "strict",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "timezone": "America/New_York",
+  "labels": [
+    "renovate"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/overlays/**"
+  ],
+  "enabledManagers": [
+    "docker-compose",
+    "dockerfile",
+    "pip-compile",
+    "npm"
+  ],
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/(^|/)requirements\\.lock$/"
+    ]
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on monday"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Images that keep data migrate it on a new minor or major release: one PR each, labelled, so it is deployed by hand with the runbook (supply_chain/audit/stateful.py).",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "postgres",
+        "mariadb",
+        "mysql",
+        "mongo",
+        "redis",
+        "valkey/**",
+        "photoprism/photoprism",
+        "ghcr.io/open-webui/open-webui",
+        "grafana/grafana",
+        "prom/prometheus",
+        "defectdojo/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "major"
+      ],
+      "labels": [
+        "renovate",
+        "stateful"
+      ]
+    },
+    {
+      "description": "One PR per stack for everything else that is not stateful.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "groupName": "{{parentDir}} images"
+    },
+    {
+      "description": "A language runtime's minor or major step (python 3.12 -> 3.13, node 22 -> 26, php 8.4 -> 8.6) changes what the code runs on: always asked for on the dashboard, also after the dry run.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "python",
+        "node",
+        "php",
+        "composer"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "major"
+      ],
+      "dependencyDashboardApproval": true,
+      "labels": [
+        "renovate",
+        "runtime-version"
+      ]
+    },
+    {
+      "description": "Every major release is asked for on the dashboard, also after the dry run.",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": [
+      "renovate",
+      "security"
+    ]
+  },
+  "osvVulnerabilityAlerts": true
+}
