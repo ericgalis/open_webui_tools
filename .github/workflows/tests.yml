@@ -21,7 +21,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [owui_github/sidecar, owui_google_reader/sidecar, owui_issues]
+        include:
+          - dir: owui_github/sidecar
+          - dir: owui_google_reader/sidecar
+          # an Open WebUI tool: Open WebUI provides these at run time; the versions are past the 14-day cool-off
+          - dir: owui_issues
+            extra: aiohttp==3.14.5 pydantic==2.14.4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -31,8 +36,10 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           DIR: ${{ matrix.dir }}
+          EXTRA: ${{ matrix.extra }}
         run: |
-          pip install -q pytest==8.3.4
+          # shellcheck disable=SC2086  # EXTRA is a list of requirements
+          pip install -q pytest==8.3.4 $EXTRA
           if [ -f "$DIR/requirements.lock" ]; then pip install -q --require-hashes --no-deps -r "$DIR/requirements.lock"; fi
           cd "$DIR" && python -m pytest -q -p no:cacheprovider tests
 
