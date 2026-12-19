@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Live since 2026-12-19: Renovate opens the image PRs (tags and digest pins in compose files and Dockerfiles), one per stack; the supply-chain audit keeps lock files, overlays, Decisions and whole-project moves (docker_compose_home_servers: docs/renovate.md). Majors and language-runtime steps still wait for a tick on the Dependency Dashboard.",
+  "description": "Live since 2026-12-19: Renovate opens the image PRs (tags and digest pins in compose files and Dockerfiles), one per stack; the supply-chain audit keeps lock files, overlays, Decisions and whole-project moves (docker_compose_home_servers: docs/renovate.md). Majors and language-runtime steps still wait for a tick on the Dependency Dashboard. Overlay Dockerfiles are included: Renovate moves their FROM to a newer release; the audit keeps writing their package upgrades and says when an overlay is no longer needed.",
   "extends": [
     "config:recommended",
     "docker:pinDigests",
@@ -18,8 +18,7 @@
     "renovate"
   ],
   "ignorePaths": [
-    "**/node_modules/**",
-    "**/overlays/**"
+    "**/node_modules/**"
   ],
   "enabledManagers": [
     "docker-compose",
