@@ -1,15 +1,14 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Dry run next to the supply-chain audit (docker_compose_home_servers: docs/renovate.md): nothing is opened until it is ticked on the Dependency Dashboard.",
+  "description": "Live since 2026-12-19: Renovate opens the image PRs (tags and digest pins in compose files and Dockerfiles), one per stack; the supply-chain audit keeps lock files, overlays, Decisions and whole-project moves (docker_compose_home_servers: docs/renovate.md). Majors and language-runtime steps still wait for a tick on the Dependency Dashboard.",
   "extends": [
     "config:recommended",
     "docker:pinDigests",
     ":dependencyDashboard"
   ],
   "dependencyDashboard": {
-    "title": "Renovate: dependency dashboard (dry run next to the audit)"
+    "title": "Renovate: dependency dashboard"
   },
-  "dependencyDashboardApproval": true,
   "minimumReleaseAge": "14 days",
   "internalChecksFilter": "strict",
   "prConcurrentLimit": 5,
@@ -24,21 +23,8 @@
   ],
   "enabledManagers": [
     "docker-compose",
-    "dockerfile",
-    "pip-compile",
-    "npm"
+    "dockerfile"
   ],
-  "pip-compile": {
-    "managerFilePatterns": [
-      "/(^|/)requirements\\.lock$/"
-    ]
-  },
-  "lockFileMaintenance": {
-    "enabled": true,
-    "schedule": [
-      "before 6am on monday"
-    ]
-  },
   "packageRules": [
     {
       "description": "Images that keep data migrate it on a new minor or major release: one PR each, labelled, so it is deployed by hand with the runbook (supply_chain/audit/stateful.py).",
@@ -108,13 +94,5 @@
       ],
       "dependencyDashboardApproval": true
     }
-  ],
-  "vulnerabilityAlerts": {
-    "enabled": true,
-    "labels": [
-      "renovate",
-      "security"
-    ]
-  },
-  "osvVulnerabilityAlerts": true
+  ]
 }
