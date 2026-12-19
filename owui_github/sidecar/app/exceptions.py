@@ -18,6 +18,14 @@ The user accepts by commenting, on github.com, one line:
     allowlist: that one decides what Harbor lets in), never a malware advisory, for at most MAX_DAYS days, with a reason of real words;
   * only the workspace key (the audit) can ask for it, and only the exceptions repo's file can be written, on its default branch;
   * a comment is applied once: the answer carries `<!-- accepted <comment id> -->`, and an id already in the file is not added twice.
+
+Automatic acceptance (the user's standing decision of 2026-12-19): a marker the audit writes with `"auto": {"days": N}` lets `apply` accept,
+with no comment, every listed finding that is eligible: severity High, Medium or Low (never Critical, never unknown), not on CISA's KEV list,
+never malware, for at most AUTO_MAX_DAYS days. The lines carry AUTO_TAG, the issue gets one `<!-- auto-accepted -->` answer and the label
+`risk:auto-accepted` in place of its status label (it stays open, waiting on no one), and the audit sends the user an ntfy message. Saying no is
+`decline` (the user's `/decline <reason>` comment, or the Product Owner's tool on the user's word): it removes only the lines that were accepted
+automatically, gives the issue back to the user (status:needs-you, `risk:declined`), and an
+issue that was declined is never accepted automatically again. Declining only takes accepted risk away, so Open WebUI's key may ask for it.
 """
 
 import base64
@@ -35,6 +43,13 @@ DONE = re.compile(r"<!--\s*accepted\s+(\d+)\s*-->")
 OWN_FOOTER = re.compile(r"\n---\n_(Posted|Created) via ")
 COMMAND = re.compile(r"^/accept[ \t]+(?P<ids>\S+)[ \t]+(?P<days>\d{1,3})d[ \t]+(?P<reason>\S.*)$", re.M)
 ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9A-Za-z][0-9A-Za-z-]*$")
+AUTO_MAX_DAYS = 30
+AUTO_SEVERITIES = ("high", "medium", "low")
+AUTO_MARK = "<!-- auto-accepted -->"
+DECLINED_MARK = "<!-- declined -->"
+AUTO_TAG = "[accepted automatically, decision #{number}]"
+DECLINE = re.compile(r"^/decline[ \t]+(?P<reason>\S.*)$", re.M)
+AUTO_LABEL, DECLINED_LABEL = "risk:auto-accepted", "risk:declined"
 
 
 def decision(body: str) -> dict | None:
@@ -54,8 +69,18 @@ def decision(body: str) -> dict | None:
         if not (isinstance(i, dict) and isinstance(i.get("id"), str) and ID.match(i["id"]) and not i["id"].startswith("MAL-")
                 and isinstance(i.get("where"), str) and 0 < len(i["where"]) <= 200 and "\n" not in i["where"]):
             return None
-        out.append({"id": i["id"], "where": i["where"].strip()})
-    return {"file": d["file"], "items": out, "renew": d.get("renew") is True}
+        sev = i.get("severity")
+        out.append({"id": i["id"], "where": i["where"].strip(), "severity": sev.lower() if isinstance(sev, str) else "",
+                    "kev": i.get("kev") is not False})       # a finding not said to be off the KEV list counts as on it
+    auto = d.get("auto")
+    days = auto.get("days") if isinstance(auto, dict) else None
+    auto_days = days if isinstance(days, int) and not isinstance(days, bool) and 1 <= days <= AUTO_MAX_DAYS else None
+    return {"file": d["file"], "items": out, "renew": d.get("renew") is True, "auto_days": auto_days}
+
+
+def auto_eligible(item: dict) -> bool:
+    """Whether a finding may be accepted with no comment: High, Medium or Low, not known exploited, not malware."""
+    return item["severity"] in AUTO_SEVERITIES and not item["kev"] and not item["id"].startswith("MAL-")
 
 
 def command(text: str) -> re.Match | None:
@@ -147,9 +172,23 @@ class Exceptions:
         answered = {int(x) for c in issue["comments"] if c["trusted"] for x in DONE.findall(c["body"])}
         accepted = {i for c in issue["comments"] if c["trusted"] and DONE.search(c["body"]) for i in re.findall(r"`(\S+)  \d{4}-", c["body"])}
         known = [i["id"] for i in marker["items"]]
-        out = {"applied": [], "answered": [], "left": []}
+        own = [c for c in issue["comments"] if c["trusted"]]
+        auto_done = any(AUTO_MARK in c["body"] for c in own)
+        declined = any(DECLINED_MARK in c["body"] for c in own)
+        if auto_done and not declined:
+            accepted |= {i for c in own if AUTO_MARK in c["body"] for i in re.findall(r"`(\S+)  \d{4}-", c["body"])}
+        out = {"applied": [], "answered": [], "left": [], "auto": []}
+        if marker["auto_days"] and not marker["renew"] and not auto_done and not declined:
+            await self._auto(eo, er, owner, repo, number, issue, marker, accepted, out)
         for c in issue["comments"]:
             if c["id"] in answered or not c["trusted"] or OWN_FOOTER.search(c["body"][-200:]) or DONE.search(c["body"]):
+                continue
+            if DECLINE.search(c["body"]) and not command(c["body"]):
+                if AUTO_MARK in "".join(x["body"] for x in own) and DECLINED_MARK not in "".join(x["body"] for x in own):
+                    got = await self.decline(repo_name, number, DECLINE.search(c["body"])["reason"].strip(), comment_id=c["id"])
+                    out["declined"] = got["removed"]
+                    accepted -= set(got["ids"])
+                out["answered"].append(c["id"])
                 continue
             m = command(c["body"])
             if not m:
@@ -183,11 +222,81 @@ class Exceptions:
             await self.github.comment_issue(owner, repo, number, f"{say}\n\n<!-- accepted {c['id']} -->", "exceptions")
             out["answered"].append(c["id"])
         out["left"] = [k for k in known if k not in accepted]
-        if not out["left"] and out["answered"] and "status:done" not in issue["labels"]:
+        # one accepted automatically stays open (without a status: label, so it is not waiting on anyone): /decline still works there
+        if not out["left"] and out["answered"] and "status:done" not in issue["labels"] and not out.get("declined") \
+                and AUTO_LABEL not in issue["labels"]:
             keep = [x for x in issue["labels"] if not x.startswith("status:")]
             await self.github.update_issue(owner, repo, number, None, keep + ["status:done"], "exceptions", close=True)
             out["closed"] = True
         return out
+
+    async def _auto(self, eo, er, owner, repo, number, issue, marker, accepted, out):
+        """Accept the eligible findings with no comment (see the module docstring); one answer on the issue, also when nothing qualified."""
+        ok = [i for i in marker["items"] if auto_eligible(i) and i["id"] not in accepted]
+        held = [i for i in marker["items"] if not auto_eligible(i)]
+        lines = []
+        if ok:
+            text, sha = await self._read(eo, er, marker["file"])
+            have = present(text)
+            until = self.today() + timedelta(days=marker["auto_days"])
+            reason = ("no fixed release, not known exploited (CISA KEV), not Critical " + AUTO_TAG.format(number=number))
+            lines = lines_for(marker["items"], [i["id"] for i in ok if i["id"] not in have], until, reason)
+            if lines:
+                new = text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n"
+                await self.put(eo, er, marker["file"], new, sha,
+                               f"Accept {', '.join(i['id'] for i in ok)} automatically for {marker['auto_days']} days (decision #{number})")
+            accepted.update(i["id"] for i in ok)
+            out["auto"] = lines
+        say = ""
+        if ok:
+            say = (f"Accepted automatically for {marker['auto_days']} days (no fixed release, not known exploited, not Critical):\n\n"
+                   + "\n".join(f"- `{ln}`" for ln in lines) + "\n\nTo say no, comment `/decline <reason>` here, or tell the Product Owner. "
+                   "Declining removes these lines and brings the decision back to you.")
+        if held:
+            say += ("\n\n" if say else "") + "Not accepted automatically (Critical, unknown severity, or known exploited), still your decision: " \
+                + ", ".join(f"`{i['id']}`" for i in held)
+        await self.github.comment_issue(owner, repo, number, f"{say}\n\n{AUTO_MARK}", "exceptions")
+        if ok:
+            labels = [x for x in issue["labels"] if x != AUTO_LABEL and (held or not x.startswith("status:"))] + [AUTO_LABEL]
+            await self.github.update_issue(owner, repo, number, None, labels, "exceptions")
+            issue["labels"] = labels
+
+    async def decline(self, repo_name: str, number: int, reason: str, comment_id: int | None = None) -> dict:
+        """Take back what was accepted automatically on one Decision issue: remove those lines from the file, hand the issue back to the user
+        (status:needs-you) and never accept it automatically again. Returns {'removed': [lines], 'ids': [ids]}. Lines the user accepted by comment are left alone."""
+        reason = (reason or "").strip()
+        if len(reason.split()) < 3 or len(reason) > 600 or "\n" in reason:
+            raise policy.PolicyError("say in a few words (3 or more, one line) why the risk is not accepted")
+        eo, er = self.target()
+        owner, repo = await self.github.resolve(repo_name)
+        issue = await self.github.get_issue(owner, repo, number)
+        if "type:decision" not in issue["labels"] or not issue["trusted"]:
+            raise policy.PolicyError(f"#{number} is not a Decision issue written by a trusted author")
+        marker = decision(issue["body"])
+        if not marker:
+            raise policy.PolicyError(f"#{number} carries no valid decision line")
+        own = [c for c in issue["comments"] if c["trusted"]]
+        if any(DECLINED_MARK in c["body"] for c in own):
+            return {"removed": [], "ids": [], "note": "already declined"}
+        tag = AUTO_TAG.format(number=number)
+        text, sha = await self._read(eo, er, marker["file"])
+        known = {i["id"] for i in marker["items"]}
+        keep, removed = [], []
+        for raw in text.splitlines():
+            parts = raw.strip().split(None, 1)
+            (removed if parts and parts[0] in known and tag in raw and not raw.lstrip().startswith("#") else keep).append(raw)
+        if removed:
+            await self.put(eo, er, marker["file"], "\n".join(keep) + ("\n" if keep else ""), sha,
+                           f"Decline the automatic acceptance of decision #{number}")
+        ids = [r.split(None, 1)[0] for r in removed]
+        said = ("Declined: " + reason + "\n\n" + ("Removed:\n\n" + "\n".join(f"- `{ln}`" for ln in removed) if removed
+                                                  else "Nothing was in the file to remove.")
+                + "\n\nThis decision is yours again: comment `/accept ...` to accept for a while, or leave it; it is never accepted automatically again.")
+        await self.github.comment_issue(owner, repo, number, f"{said}\n\n{DECLINED_MARK}" + (f"<!-- accepted {comment_id} -->" if comment_id else ""),
+                                        "exceptions")
+        labels = [x for x in issue["labels"] if not x.startswith("status:") and x not in (AUTO_LABEL, DECLINED_LABEL)]
+        await self.github.update_issue(owner, repo, number, None, labels + [DECLINED_LABEL, "status:needs-you"], "exceptions")
+        return {"removed": removed, "ids": ids}
 
     async def put(self, owner, repo, path, text, sha, message):
         """The one write this module makes: a file of the exceptions repo, on its default branch."""

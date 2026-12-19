@@ -138,6 +138,18 @@ write the tool makes outside its write branch, in `app/exceptions.py`), and answ
   never closed: close it yourself).
 - Off unless `EXCEPTIONS_REPO` (`owner/name`) is set. The token needs Contents: read and write on that repo.
 
+### Accepted automatically, and declining
+
+When the audit writes `"auto": {"days": N}` in the marker (N at most 30) and a severity and a `kev` flag per item, `apply` accepts every item
+that is High, Medium or Low, not on CISA's KEV list and not malware, with no comment: the lines end in
+`[accepted automatically, decision #N]`, the issue gets one `<!-- auto-accepted -->` answer and the label `risk:auto-accepted` in place of its
+status (it stays open, waiting on no one), and the audit sends the user an ntfy message. Critical, unknown-severity and known-exploited items
+stay the user's decision, as above. It happens once per issue.
+
+Saying no: the user's comment `/decline <reason>` on the issue, or `POST /v1/exceptions/decline {"repo", "number", "reason"}` (Open WebUI's
+key too: the Product Owner's `risk_decline` tool, on the user's word; declining only removes accepted risk). It removes only the lines accepted
+automatically on that issue, sets `risk:declined` and `status:needs-you`, and the issue is never accepted automatically again.
+
 ## Limits
 
 * Text files only for writes. Content is the whole new file (no patch application).

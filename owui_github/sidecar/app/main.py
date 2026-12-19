@@ -299,6 +299,21 @@ async def apply_exceptions(req: ExceptionsRequest, _: None = Depends(authorize_w
     return result
 
 
+class DeclineRequest(BaseModel):
+    repo: str
+    number: int
+    reason: str
+
+
+@app.post("/v1/exceptions/decline")
+async def decline_exceptions(req: DeclineRequest, user: str = Depends(authorize_issues)):
+    """Take back what was accepted automatically on one Decision issue (exceptions.py). Declining only removes accepted risk, so Open WebUI's
+    key (the Product Owner, on the user's word) may ask, as well as the runner's."""
+    result = await exceptions.decline(req.repo, req.number, req.reason)
+    log.info("%s declined the automatic acceptance on %s#%s (%d line(s) removed)", user, req.repo, req.number, len(result["removed"]))
+    return result
+
+
 class CloneRequest(BaseModel):
     repo: str
     name: str | None = None

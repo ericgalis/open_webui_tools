@@ -261,3 +261,75 @@ def test_without_the_renew_flag_present_lines_are_not_touched():
     fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file=RENEWAL)
     run(fake)
     assert not [w for k, w in fake.writes if k == "put"]
+
+
+AUTO = [{"id": "CVE-2026-1", "where": "busybox 1.37 in image php:8.4-fpm-alpine; no fixed image exists yet", "severity": "high", "kev": False},
+        {"id": "CVE-2026-2", "where": "musl 1.2 in image php:8.4-fpm-alpine; no fixed image exists yet", "severity": "medium", "kev": False}]
+
+
+def auto_body(items=AUTO, days=30):
+    return "## Decision\n\n<!-- decision " + json.dumps({"file": "package-exceptions.txt", "items": items, "auto": {"days": days}}) + " -->\n"
+
+
+def decline(fake, reason, number=7):
+    ex, http = make(fake)
+    async def go():
+        try:
+            return await ex.decline("me/proj", number, reason)
+        finally:
+            await http.aclose()
+    return asyncio.run(go())
+
+
+def test_eligible_findings_are_accepted_automatically_once_and_the_issue_waits_on_no_one():
+    fake = FakeGitHub(issue_body=auto_body(), file="CVE-2020-9  2027-01-01  older; kept\n")
+    out = run(fake)
+    assert [ln.split()[0] for ln in out["auto"]] == ["CVE-2026-1", "CVE-2026-2"] and out["left"] == []
+    assert "2027-01-07" in out["auto"][0] and "[accepted automatically, decision #7]" in out["auto"][0]
+    assert fake.file.startswith("CVE-2020-9") and fake.file.count("accepted automatically") == 2
+    assert fake.issue["state"] == "open"
+    assert {x["name"] for x in fake.issue["labels"]} == {"type:decision", "risk:auto-accepted"}
+    puts = len([w for w in fake.writes if w[0] == "put"])
+    again = run(fake)                           # asked again: nothing is accepted a second time, nothing closes
+    assert again["auto"] == [] and len([w for w in fake.writes if w[0] == "put"]) == puts and fake.issue["state"] == "open"
+
+
+def test_critical_unknown_or_known_exploited_findings_stay_the_users_decision():
+    items = [{**AUTO[0], "severity": "critical"}, {**AUTO[1], "kev": True},
+             {"id": "CVE-2026-3", "where": "x in image y; no fix", "severity": "high"},       # no "kev": counts as on the list
+             {"id": "CVE-2026-4", "where": "z in image y; no fix", "severity": "low", "kev": False}]
+    fake = FakeGitHub(issue_body=auto_body(items))
+    out = run(fake)
+    assert [ln.split()[0] for ln in out["auto"]] == ["CVE-2026-4"]
+    assert out["left"] == ["CVE-2026-1", "CVE-2026-2", "CVE-2026-3"] and fake.issue["state"] == "open"
+    assert "still your decision" in fake.comments[-1]["body"]
+
+
+def test_no_auto_marker_or_too_long_means_no_automatic_acceptance():
+    for b in (body(items=[{k: v for k, v in i.items()} for i in AUTO]), auto_body(days=31)):
+        fake = FakeGitHub(issue_body=b)
+        assert run(fake)["auto"] == [] and not [w for w in fake.writes if w[0] == "put"]
+
+
+def test_decline_removes_only_the_automatic_lines_and_reopens_for_the_user():
+    fake = FakeGitHub(issue_body=auto_body(), file="CVE-2026-2  2027-03-01  musl; accepted by the user earlier for a real reason\n")
+    run(fake)                                   # CVE-2026-1 accepted automatically; CVE-2026-2 was already in the file
+    got = decline(fake, "the base image should change instead")
+    assert got["ids"] == ["CVE-2026-1"]
+    assert "CVE-2026-1" not in fake.file and "CVE-2026-2  2027-03-01" in fake.file
+    assert {x["name"] for x in fake.issue["labels"]} == {"type:decision", "risk:declined", "status:needs-you"}
+    assert "risk:auto-accepted" not in {x["name"] for x in fake.issue["labels"]}
+    out = run(fake)                             # never accepted automatically again
+    assert out["auto"] == [] and "CVE-2026-1" not in fake.file
+    with pytest.raises(policy.PolicyError):
+        decline(fake, "no")                     # a reason of a few words
+
+
+def test_the_users_decline_comment_is_applied_once():
+    fake = FakeGitHub(issue_body=auto_body())
+    run(fake)
+    fake.comments.append(human(5, "/decline I would rather move to another base image"))
+    out = run(fake)
+    assert [ln.split()[0] for ln in out["declined"]] == ["CVE-2026-1", "CVE-2026-2"] and out["answered"] == [5]
+    assert fake.file.strip() == "" and "status:needs-you" in {x["name"] for x in fake.issue["labels"]}
+    assert run(fake)["answered"] == []          # answered once
