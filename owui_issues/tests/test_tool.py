@@ -171,3 +171,16 @@ def test_work_status_groups_features_by_status(t, monkeypatch):
     out = run(t.work_status(REPO, __user__=USER))
     assert out["by_status"] == {"draft": [{"number": 3, "title": "b", "epic": 1}], "ready": [{"number": 2, "title": "a", "epic": 1}]}
     assert out["epics"] == [{"number": 1, "title": "epic"}]
+
+
+def test_risk_decline_passes_the_users_reason_to_github_tool(t, monkeypatch):
+    seen = []
+    async def fake(valves, user, method, path, params=None, body=None):
+        seen.append((method, path, body))
+        return {"removed": ["CVE-1  2027-01-18  x"], "ids": ["CVE-1"]}
+    monkeypatch.setattr(tool, "_call", fake)
+    out = run(t.risk_decline(REPO, 9, "move to another base image", __user__=USER))
+    assert out["ids"] == ["CVE-1"]
+    assert seen[0][:2] == ("POST", "/v1/exceptions/decline") and seen[0][2]["number"] == 9
+    assert seen[0][2]["reason"].startswith("move to another base image (said by ")
+    assert "error" in run(t.risk_decline("someone/else", 9, "no thanks at all", __user__=USER))

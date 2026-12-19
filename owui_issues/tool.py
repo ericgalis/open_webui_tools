@@ -1,7 +1,7 @@
 """
 title: Issues (Epics and Features)
 description: Work tracking for the coding pipeline, in GitHub Issues. Create an Epic for what the user wants, break it into Features (one shippable, testable unit each, written to a fixed template), read and comment on them, and move a Feature between draft, review and ready. The local coder builds only Features marked ready. Talks to the github-tool sidecar; the GitHub token never enters Open WebUI.
-version: 0.1.0
+version: 0.2.0
 license: MIT
 """
 
@@ -235,6 +235,18 @@ class Tools:
             return _dump(bad)
         return _dump(await _call(self.valves, __user__, "POST", "/v1/issue/comment", body={
             "repo": repo, "number": number, "body": body, "requested_by": _requested_by(__user__)}))
+
+    async def risk_decline(self, repo: str, number: int, reason: str, __user__: dict = {}) -> str:
+        """
+        Take back a risk the pipeline accepted automatically, when the user says they do not accept it. The user gets an ntfy message for each automatic acceptance naming its Decision issue; call this only on the user's explicit word, with their reason. It removes the lines accepted automatically on that Decision issue, hands the decision back to the user (status needs-you) and the issue is never accepted automatically again. Then help the user choose what to do instead: wait for a fixed release, accept it themselves for a while (they comment /accept on the issue), or a Feature that changes the image or package.
+        :param repo: owner/name of the repo holding the Decision issue.
+        :param number: The Decision issue number.
+        :param reason: The user's reason, in their words (one line, a few words at least).
+        """
+        if (bad := self._repo(repo)) is not None:
+            return _dump(bad)
+        return _dump(await _call(self.valves, __user__, "POST", "/v1/exceptions/decline", body={
+            "repo": repo, "number": number, "reason": f"{reason.strip()} (said by {_requested_by(__user__) or 'the user'}, through the Product Owner)"}))
 
     async def work_status(self, repo: str, epic: Optional[int] = None, __user__: dict = {}) -> str:
         """
