@@ -63,7 +63,9 @@
         "pin",
         "pinDigest"
       ],
-      "groupName": "{{parentDir}} images",
+      "groupName": "images",
+      "additionalBranchPrefix": "{{replace '/.*' '' packageFileDir}}-",
+      "commitMessageSuffix": "in {{replace '/.*' '' packageFileDir}}",
       "labels": [
         "renovate",
         "routine"
