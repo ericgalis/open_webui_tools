@@ -132,7 +132,7 @@ checks the comment, appends one line per id to `package-exceptions.txt` in `EXCE
 write the tool makes outside its write branch, in `app/exceptions.py`), and answers on the issue with `<!-- accepted <comment id> -->`.
 
 - Only the user's own comment counts (no footer, trusted author), and only ids the issue's own line lists. Only `package-exceptions.txt`,
-  never Harbor's `allowlist.txt` (that one decides what Harbor lets in), never `MAL-*`.
+  never `MAL-*`.
 - At most 90 days at a time (comment again to renew), a reason of at least 8 words, no `<...>` placeholders.
 - A comment is applied once; an id already in the file is not added twice; when every id is accepted the issue gets `status:done` (it is
   never closed: close it yourself).

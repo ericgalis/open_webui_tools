@@ -14,8 +14,8 @@ The user accepts by commenting, on github.com, one line:
 
   * the comment must be the user's own, typed by them: the account behind the token also writes every comment this tool posts for the
     runner, the audit and the Product Owner, so comments that carry this tool's footer (they all do, always) are never commands;
-  * only ids the issue's own marker lists can be accepted, only in the one file the marker names (package-exceptions.txt, never Harbor's
-    allowlist: that one decides what Harbor lets in), never a malware advisory, for at most MAX_DAYS days, with a reason of real words;
+  * only ids the issue's own marker lists can be accepted, only in the one file the marker names (package-exceptions.txt), never a
+    malware advisory, for at most MAX_DAYS days, with a reason of real words;
   * only the workspace key (the audit) can ask for it, and only the exceptions repo's file can be written, on its default branch;
   * a comment is applied once: the answer carries `<!-- accepted <comment id> -->`, and an id already in the file is not added twice.
 
