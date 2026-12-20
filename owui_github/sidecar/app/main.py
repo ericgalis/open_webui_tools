@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from . import policy
 from .exceptions import Exceptions
 from .gh import GitHub, GitHubError
+from .renovate import Renovate
 from .workspace import Workspace, WorkspaceError
 
 log = logging.getLogger("github-tool")
@@ -61,6 +62,7 @@ http = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10))
 github = GitHub(http, cfg)
 workspace = Workspace(cfg.workspace_root, cfg.token, cfg.write_branch, tuple(cfg.blocked_prefixes))
 exceptions = Exceptions(github, cfg)
+renovate = Renovate(github, cfg)
 
 app = FastAPI(title="github-tool", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -311,6 +313,26 @@ async def decline_exceptions(req: DeclineRequest, user: str = Depends(authorize_
     key (the Product Owner, on the user's word) may ask, as well as the runner's."""
     result = await exceptions.decline(req.repo, req.number, req.reason)
     log.info("%s declined the automatic acceptance on %s#%s (%d line(s) removed)", user, req.repo, req.number, len(result["removed"]))
+    return result
+
+
+@app.get("/v1/renovate/pulls")
+async def renovate_pulls(repo: str, user: str = Depends(authorize_issues)):
+    """Renovate's open pull requests (renovate.py), with their head commit, for the runner's sandbox test."""
+    return {"results": await renovate.pulls(repo)}
+
+
+class RenovateMergeRequest(BaseModel):
+    repo: str
+    number: int
+    sha: str
+
+
+@app.post("/v1/renovate/merge")
+async def renovate_merge(req: RenovateMergeRequest, _: None = Depends(authorize_workspace)):
+    """Merge one routine Renovate pull request at the commit the runner tested. The runner's key only: Open WebUI cannot merge."""
+    result = await renovate.merge(req.repo, req.number, req.sha)
+    log.info("runner merged routine Renovate PR %s#%s at %s", req.repo, req.number, req.sha[:12])
     return result
 
 

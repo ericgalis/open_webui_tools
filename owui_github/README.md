@@ -150,6 +150,15 @@ Saying no: the user's comment `/decline <reason>` on the issue, or `POST /v1/exc
 key too: the Product Owner's `risk_decline` tool, on the user's word; declining only removes accepted risk). It removes only the lines accepted
 automatically on that issue, sets `risk:declined` and `status:needs-you`, and the issue is never accepted automatically again.
 
+### Renovate's routine pull requests
+
+`GET /v1/renovate/pulls?repo=` (Open WebUI's key or the runner's) lists the open pull requests from the repository's own `renovate/` branches
+into its default branch, with their head commit. `POST /v1/renovate/merge {"repo", "number", "sha"}` (the runner's key only) merges one after
+the runner tested that commit in the dev sandbox. It is the only write to the default branch, and `app/renovate.py` checks, from GitHub's own
+answers at that moment, that the pull request is open, from a same-repository `renovate/` branch, by a trusted author, labelled `routine`
+and not `stateful`, `runtime-version` or `major`, still at the tested commit, and changes nothing but compose `image:` and Dockerfile `FROM`
+lines, naming the same images before and after (only tags and digests move). GitHub refuses the merge as well if the head moved.
+
 ## Limits
 
 * Text files only for writes. Content is the whole new file (no patch application).
