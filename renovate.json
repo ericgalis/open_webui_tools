@@ -53,7 +53,7 @@
       ]
     },
     {
-      "description": "One PR per stack for everything else that is not stateful.",
+      "description": "One PR per stack for every patch, digest and pin step (a stateful image's minor or major is its own PR, above). Labelled routine: the runner tests it in the dev sandbox and, if that passes, merges it through github-tool (app/renovate.py re-checks that only image tags and digests move); the nightly deploy window then deploys it like any mechanical change.",
       "matchDatasources": [
         "docker"
       ],
@@ -63,7 +63,13 @@
         "pin",
         "pinDigest"
       ],
-      "groupName": "{{parentDir}} images"
+      "groupName": "images",
+      "additionalBranchPrefix": "{{replace '/.*' '' packageFileDir}}-",
+      "commitMessageSuffix": "in {{replace '/.*' '' packageFileDir}}",
+      "labels": [
+        "renovate",
+        "routine"
+      ]
     },
     {
       "description": "A language runtime's minor or major step (python 3.12 -> 3.13, node 22 -> 26, php 8.4 -> 8.6) changes what the code runs on: always asked for on the dashboard, also after the dry run.",
