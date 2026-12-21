@@ -167,6 +167,15 @@ lines, naming the same images before and after (only tags and digests move). Git
 * Code search covers only the default branch. Use `github_list_files` / `github_read_file` with
   `ref=dev` for work in progress.
 
+## Source archives for the dev sandbox
+
+`GET /v1/source/<owner>/<repo>/<commit>.tar.gz` serves one commit of a repository as a gzip tar of its checked-out tree (no `.git`), for
+the dev sandbox's image builds in the compose repo: a Dockerfile there takes a GitHub repository as a named build context
+(`additional_contexts`), which the host's BuildKit fetches from GitHub, and the sandbox, which cannot reach GitHub, fetches here instead.
+It takes no key, so it serves only public content: repositories named in `SOURCE_REPOS` (owner/name, comma separated; empty = off), at a
+full 40-hex commit id, fetched anonymously (a private repository fails even if listed). Repositories with submodules are refused.
+Archives are cached in the container by commit (the 12 most recent).
+
 ## Tests
 
 ```bash

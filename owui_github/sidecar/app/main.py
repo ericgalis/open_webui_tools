@@ -17,13 +17,14 @@ from pathlib import Path
 import httpx
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import policy
 from .exceptions import Exceptions
 from .gh import GitHub, GitHubError
 from .renovate import Renovate
+from .source import Sources, SourceError, allowed_repos
 from .workspace import Workspace, WorkspaceError
 
 log = logging.getLogger("github-tool")
@@ -55,6 +56,8 @@ class Config:
         self.exceptions_repo = os.environ.get("EXCEPTIONS_REPO", "").strip()
         if self.exceptions_repo:
             policy.split_repo(self.exceptions_repo, "")
+        # public repositories (owner/name, comma separated) whose commits the dev sandbox may fetch as build contexts (source.py)
+        self.source_repos = allowed_repos(os.environ.get("SOURCE_REPOS", ""))
 
 
 cfg = Config()
@@ -63,6 +66,7 @@ github = GitHub(http, cfg)
 workspace = Workspace(cfg.workspace_root, cfg.token, cfg.write_branch, tuple(cfg.blocked_prefixes))
 exceptions = Exceptions(github, cfg)
 renovate = Renovate(github, cfg)
+sources = Sources(Path(os.environ.get("SOURCE_CACHE", "/tmp/source-cache")), cfg.source_repos)
 
 app = FastAPI(title="github-tool", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -94,6 +98,11 @@ def authorize_issues(authorization: str = Header(""), x_owui_user_id: str = Head
 @app.exception_handler(WorkspaceError)
 async def _workspace_error(request: Request, exc: WorkspaceError):
     return JSONResponse({"error": "workspace_error", "message": exc.message}, status_code=exc.status)
+
+
+@app.exception_handler(SourceError)
+async def _source_error(request: Request, exc: SourceError):
+    return JSONResponse({"error": "source_error", "message": exc.message}, status_code=exc.status)
 
 
 @app.exception_handler(policy.PolicyError)
@@ -376,6 +385,15 @@ async def workspace_publish(req: PublishRequest, _: None = Depends(authorize_wor
     log.info("published %s of %s to %s: %s (%s)", req.branch, result["source"], result["published_to"],
              result["commit"], result["how"])
     return result
+
+
+@app.get("/v1/source/{owner}/{repo}/{commit}.tar.gz")
+async def source_archive(owner: str, repo: str, commit: str):
+    """One commit of a public repository named in SOURCE_REPOS, as a gzip tar of its tree, for the dev sandbox's builds (source.py).
+    No key: the sandbox holds none, and nothing here is private."""
+    path = await sources.archive(owner, repo, commit)
+    log.info("source archive %s/%s@%s served", owner, repo, commit[:12])
+    return FileResponse(path, media_type="application/gzip")
 
 
 if __name__ == "__main__":
