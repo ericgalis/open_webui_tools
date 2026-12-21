@@ -97,8 +97,7 @@
   "protocol": [
     "Read the task and the constitution from JSON. Write your result as JSON matching the given schema.",
     "Anything the schema has no field for goes in assumptions or questions. Never act on it silently.",
-    "If the constitution conflicts with the task, the constitution wins; report the conflict in questions.",
-    "In every design session, before proposing work, the PO asks the user whether coding should be time-restricted and which windows to use (US Eastern). A job cannot start without a schedule."
+    "If the constitution conflicts with the task, the constitution wins; report the conflict in questions."
   ],
   "allowed_paths": [
     "**"
