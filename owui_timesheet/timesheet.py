@@ -74,10 +74,21 @@ def _cells(data) -> dict:
     return out
 
 
+def _csv_cells(text: str) -> dict:
+    import csv
+    import io
+
+    def col(i):
+        return chr(ord("A") + i)
+
+    return {f"{col(j)}{i}": v.strip() for i, row in enumerate(csv.reader(io.StringIO(text)), 1)
+            for j, v in enumerate(row[:14]) if v.strip()}
+
+
 def parse_timesheet(data) -> dict:
     """The week layout: a header row starting 'Name' with day columns like 'Mon 12-14', the decimal hours row under
     it and the work-notes row under that. The year comes from the title lines above."""
-    c = _cells(data)
+    c = _csv_cells(data) if isinstance(data, str) and not data.startswith("PK") and "\n" in data else _cells(data)
     head = " ".join(c.get(f"A{i}", "") for i in range(1, 5))
     year = re.search(r"\b(20\d\d)\b", head)
     hdr = next((r for r in range(1, 40) if c.get(f"A{r}") == "Name"), None)
@@ -172,32 +183,48 @@ def build_document(entries: list, worker: str = "") -> dict:
     return {"version": 1, "worker": worker, "entries": clean, "total_hours": sum(hours)}
 
 
-def _file_bytes(file_info: dict):
-    """The attached file's bytes, through Open WebUI's own file store."""
+async def _file_path(file_info: dict):
+    """The attached file's path, through Open WebUI's own file store (its lookups are async in recent versions)."""
+    import inspect
+
     from open_webui.models.files import Files  # only available inside Open WebUI
     from open_webui.storage.provider import Storage
 
-    record = Files.get_file_by_id((file_info.get("file") or file_info).get("id"))
-    if record is None or not record.path:
+    found = Files.get_file_by_id((file_info.get("file") or file_info).get("id"))
+    record = await found if inspect.isawaitable(found) else found
+    if record is None or not getattr(record, "path", None):
         raise ValueError("The attached file is not available to the tool.")
     return Storage.get_file(record.path)
+
+
+def _name(f: dict) -> str:
+    return str((f.get("file") or {}).get("filename") or f.get("name") or (f.get("file") or {}).get("meta", {}).get("name") or "")
 
 
 class Tools:
     def __init__(self):
         pass
 
-    def timesheet_read(self, __files__: list = []) -> str:
-        """Read the weekly timesheet (.xlsx) attached to this chat. Returns, for each day, the date, the raw decimal
-        hours and the consultant's raw work notes. Then write one client-ready description per day and call
-        timesheet_build."""
-        sheets = [f for f in __files__ if str((f.get("file") or f).get("filename", f.get("name", ""))).lower().endswith(".xlsx")]
-        if not sheets:
-            return "No .xlsx file is attached to this chat. Ask the user to attach the timesheet."
+    async def timesheet_read(self, sheet_text: str = "", __files__: list = []) -> str:
+        """Read the weekly timesheet attached to this chat (.xlsx or .csv). Returns, for each day, the date, the raw
+        decimal hours and the consultant's raw work notes. Then write one client-ready description per day and call
+        timesheet_build. If the file cannot be read, ask the user to paste the sheet as CSV text and call this again
+        with it in sheet_text."""
         try:
-            data = parse_timesheet(_file_bytes(sheets[-1]))  # a local path (or file object) for zipfile
+            if sheet_text.strip():
+                data = parse_timesheet(sheet_text if "\n" in sheet_text else sheet_text + "\n")
+            else:
+                sheets = [f for f in __files__ if _name(f).lower().endswith((".xlsx", ".csv"))]
+                if not sheets:
+                    return "No .xlsx or .csv file is attached to this chat. Ask the user to attach the timesheet."
+                path = await _file_path(sheets[-1])
+                if _name(sheets[-1]).lower().endswith(".csv"):
+                    with open(path, encoding="utf-8-sig") as fh:
+                        data = parse_timesheet(fh.read())
+                else:
+                    data = parse_timesheet(path)
         except Exception as e:  # reported to the model, which tells the user
-            return f"Could not read the timesheet: {e}"
+            return f"Could not read the timesheet: {type(e).__name__}: {e}"
         return json.dumps({"notice": NOTES_NOTICE, **data}, indent=1)
 
     def timesheet_build(self, entries: str, worker: str = "") -> str:

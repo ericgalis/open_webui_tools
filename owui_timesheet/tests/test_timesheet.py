@@ -72,7 +72,8 @@ def test_build_document_matches_the_importer_contract():
 
 def test_tool_functions():
     tool = t.Tools()
-    assert "No .xlsx" in tool.timesheet_read(__files__=[])
+    import asyncio
+    assert "No .xlsx" in asyncio.run(tool.timesheet_read(__files__=[]))
     assert "Fix these" in tool.timesheet_build([{"date": "2026-12-14", "raw_hours": 1, "description": ""}])
     out = json.loads(tool.timesheet_build([{"date": "2026-12-14", "raw_hours": 1, "description": "Call"}]))
     assert out["total_hours"] == 1.0
@@ -91,3 +92,22 @@ def test_build_never_raises():
     tool = t.Tools()
     for bad in ("not json", 5, [1, 2], [], None, [{"date": "2026-12-14"}]):
         assert isinstance(tool.timesheet_build(bad), str)
+
+
+CSV = (
+    "Project timesheet,,\nWeek ending Sunday December 20 2026,,\n,,\n,,\nName,Mon 12-14,Tue 12-15\n"
+    "A Worker,2.5,1\nWork notes,\"Call, then review\",Plan\n"
+)
+
+
+def test_csv_text_parses_like_the_workbook():
+    sheet = t.parse_timesheet(CSV)
+    assert sheet["worker"] == "A Worker"
+    assert sheet["days"][0] == {"date": "2026-12-14", "raw_hours": 2.5, "notes": "Call, then review"}
+
+
+def test_read_from_pasted_text_and_async_file_lookup(monkeypatch):
+    import asyncio
+    import json as _json
+    out = _json.loads(asyncio.run(t.Tools().timesheet_read(sheet_text=CSV)))
+    assert [d["date"] for d in out["days"]] == ["2026-12-14", "2026-12-15"]
