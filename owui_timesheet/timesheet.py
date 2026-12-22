@@ -99,6 +99,45 @@ def parse_timesheet(data) -> dict:
     return {"worker": c.get(f"A{hdr + 1}", ""), "title": c.get("A1", ""), "days": days}
 
 
+def _hours(v):
+    """A number from 2.5, "2.5" or "2:30" (h:mm); None when it is none of those."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        m = re.fullmatch(r"\s*(\d{1,2}):([0-5]\d)\s*", v)
+        if m:
+            return int(m[1]) + int(m[2]) / 60
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    return None
+
+
+def coerce_entries(entries) -> list:
+    """What the model passed, as a list of {date, raw_hours, description}. Accepts a JSON string, a {"entries": [...]}
+    wrapper, "hours" or "time" for the hours, and "2:30" style times; anything else is left for check_entries to report."""
+    if isinstance(entries, str):
+        try:
+            entries = json.loads(entries)
+        except ValueError:
+            raise ValueError("entries must be a list of {date, raw_hours, description}, not text")
+    if isinstance(entries, dict):
+        entries = entries.get("entries", [entries])
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("entries must be a non-empty list of {date, raw_hours, description}")
+    out = []
+    for e in entries:
+        if not isinstance(e, dict):
+            raise ValueError(f"each entry must be an object, got {str(e)[:40]!r}")
+        raw = next((e[k] for k in ("raw_hours", "hours", "time") if k in e), None)
+        h = _hours(raw)
+        out.append({"date": e.get("date"), "raw_hours": raw if h is None else h, "description": e.get("description", "")})
+    return out
+
+
 def check_entries(entries: list) -> list:
     """Problems with the model's entries, as readable strings (empty when fine)."""
     problems, seen = [], set()
@@ -161,12 +200,17 @@ class Tools:
             return f"Could not read the timesheet: {e}"
         return json.dumps({"notice": NOTES_NOTICE, **data}, indent=1)
 
-    def timesheet_build(self, entries: list, worker: str = "") -> str:
+    def timesheet_build(self, entries: str, worker: str = "") -> str:
         """Check the descriptions, round the hours to quarter hours (largest-remainder per week, so each week's total
         is exact) and return the JSON for the InvoiceNinja import. Call it once, with every day from timesheet_read:
-        entries is a list of {"date": "YYYY-MM-DD", "raw_hours": number, "description": "short client-ready text"}.
+        entries is a JSON array, as text, of {"date": "YYYY-MM-DD", "raw_hours": number, "description": "short client-ready text"}.
         Show the user the returned JSON in one code block exactly as returned so they can save it as a .json file."""
-        problems = check_entries(entries)
-        if problems:
-            return "Fix these and call timesheet_build again:\n- " + "\n- ".join(problems)
-        return json.dumps(build_document(entries, worker), indent=2)
+        try:
+            entries = coerce_entries(entries)
+            problems = check_entries(entries)
+            if problems:
+                return "Fix these and call timesheet_build again:\n- " + "\n- ".join(problems)
+            return json.dumps(build_document(entries, worker), indent=2)
+        except Exception as e:  # reported to the model rather than an opaque internal error
+            return f"timesheet_build failed: {e}. Call it again with entries as a list of " + \
+                '{"date": "YYYY-MM-DD", "raw_hours": 2.5, "description": "..."}.'

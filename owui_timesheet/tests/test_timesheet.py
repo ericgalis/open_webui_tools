@@ -76,3 +76,18 @@ def test_tool_functions():
     assert "Fix these" in tool.timesheet_build([{"date": "2026-12-14", "raw_hours": 1, "description": ""}])
     out = json.loads(tool.timesheet_build([{"date": "2026-12-14", "raw_hours": 1, "description": "Call"}]))
     assert out["total_hours"] == 1.0
+
+
+def test_build_accepts_what_models_actually_send():
+    tool = t.Tools()
+    want = {"date": "2026-12-14", "raw_hours": 2.5, "description": "Call"}
+    as_text = json.dumps([{"date": "2026-12-14", "time": "2:30", "description": "Call", "worker": "x"}])
+    for given in (as_text, {"entries": [{"date": "2026-12-14", "hours": "2.5", "description": "Call"}]}):
+        out = json.loads(tool.timesheet_build(given))
+        assert out["entries"][0]["raw_hours"] == 2.5 and out["total_hours"] == 2.5
+
+
+def test_build_never_raises():
+    tool = t.Tools()
+    for bad in ("not json", 5, [1, 2], [], None, [{"date": "2026-12-14"}]):
+        assert isinstance(tool.timesheet_build(bad), str)
