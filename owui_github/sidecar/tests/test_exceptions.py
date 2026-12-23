@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from app import policy
-from app.exceptions import Exceptions, check, command, decision, lines_for, present
+from app.exceptions import Exceptions, check, command, decision, drop_expired, lines_for, present
 from app.gh import GitHub
 
 TODAY = date(2026, 12, 8)
@@ -117,7 +117,11 @@ def test_a_command_needs_ids_days_and_a_real_reason():
 def test_lines_follow_the_files_format_and_the_parser_would_take_them():
     lines = lines_for(ITEMS, ["CVE-2026-1"], date(2027, 1, 7), REASON)
     assert lines == [f"CVE-2026-1  2027-01-07  busybox 1.37 in image docker:29.10.0-dind; no fixed image exists yet; {REASON}"]
-    assert present("# c\nCVE-2026-1  2027-01-07  x\n\nGHSA-1 2027-01-01 y\n") == {"CVE-2026-1", "GHSA-1"}
+    assert present("# c\nCVE-2026-1  2027-01-07  x\n\nGHSA-1 2027-01-01 y\n", date(2026, 12, 1)) == {"CVE-2026-1", "GHSA-1"}
+    # an expired line does not count: accepting the id again replaces it
+    assert present("CVE-2026-1  2026-11-30  x\nGHSA-1  2027-01-01  y\n", date(2026, 12, 1)) == {"GHSA-1"}
+    assert drop_expired("CVE-2026-1  2026-11-30  x\nGHSA-1  2026-11-01  y\n# CVE-2026-1 note\n", ["CVE-2026-1"], date(2026, 12, 1)) \
+        == "GHSA-1  2026-11-01  y\n# CVE-2026-1 note\n"
 
 
 def test_the_users_comment_appends_the_lines_and_the_answer_is_posted():
@@ -227,6 +231,9 @@ def test_only_the_audits_key_may_apply_or_make_a_decision_issue(main):
     call = {"repo": "me/proj", "number": 7}
     assert client.post("/v1/exceptions/apply", json=call).status_code == 401
     assert client.post("/v1/exceptions/apply", json=call, headers={"Authorization": "Bearer " + "k" * 40, "X-OWUI-User-Id": "u"}).status_code == 401
+    assert client.post("/v1/exceptions/end", json={**call, "gone": True}).status_code == 401                # ending one is the audit's too
+    assert client.post("/v1/exceptions/end", json={**call, "gone": True},
+                       headers={"Authorization": "Bearer " + "k" * 40, "X-OWUI-User-Id": "u"}).status_code == 401
     made = client.post("/v1/issue", json={"repo": "me/proj", "title": "t", "labels": ["type:decision"]},
                        headers={"Authorization": "Bearer " + "k" * 40, "X-OWUI-User-Id": "u"})
     assert made.status_code == 400 and "only for the audit" in made.json()["message"]
@@ -333,3 +340,64 @@ def test_the_users_decline_comment_is_applied_once():
     assert [ln.split()[0] for ln in out["declined"]] == ["CVE-2026-1", "CVE-2026-2"] and out["answered"] == [5]
     assert fake.file.strip() == "" and "status:needs-you" in {x["name"] for x in fake.issue["labels"]}
     assert run(fake)["answered"] == []          # answered once
+
+
+def end(fake, gone=False, today=TODAY, number=7):
+    ex, http = make(fake)
+    ex.today = lambda: today
+    async def go():
+        try:
+            return await ex.end_auto("me/proj", number, gone)
+        finally:
+            await http.aclose()
+    return asyncio.run(go())
+
+
+def test_an_automatic_acceptance_that_expired_is_ended_and_the_issue_closes():
+    fake = FakeGitHub(issue_body=auto_body(), file="CVE-2020-9  2027-03-01  older; kept\n")
+    run(fake)                                                    # accepted until 2027-01-07
+    with pytest.raises(policy.PolicyError, match="still has 2 line"):
+        end(fake)                                                # still in force: refused, nothing changes
+    assert fake.issue["state"] == "open" and fake.file.count("accepted automatically") == 2
+    got = end(fake, today=date(2027, 1, 7))                      # the day it expires
+    assert [ln.split()[0] for ln in got["removed"]] == ["CVE-2026-1", "CVE-2026-2"]
+    assert fake.file == "CVE-2020-9  2027-03-01  older; kept\n"
+    assert fake.issue["state"] == "closed"
+    assert {x["name"] for x in fake.issue["labels"]} == {"type:decision", "risk:auto-accepted"}
+    assert "<!-- auto-ended -->" in fake.comments[-1]["body"] and "opens a new Decision" in fake.comments[-1]["body"]
+
+
+def test_findings_that_are_gone_end_the_acceptance_at_once_and_a_renewed_line_keeps_it_otherwise():
+    fake = FakeGitHub(issue_body=auto_body(), file="")
+    run(fake)
+    fake.file = fake.file.replace("2027-01-07", "2027-02-01", 1)  # one line renewed
+    with pytest.raises(policy.PolicyError):
+        end(fake, today=date(2027, 1, 10))                       # the renewed line is still in force
+    got = end(fake, gone=True, today=date(2027, 1, 10))
+    assert len(got["removed"]) == 2 and "accepted automatically" not in fake.file and fake.issue["state"] == "closed"
+    assert "None of these findings is in the audit's scans" in fake.comments[-1]["body"]
+
+
+def test_only_an_automatically_accepted_decision_can_be_ended():
+    with pytest.raises(policy.PolicyError, match="not an automatically accepted"):
+        end(FakeGitHub(issue_body=auto_body()))                  # not accepted yet
+    fake = FakeGitHub(issue_body=auto_body())
+    run(fake)
+    decline(fake, "the base image should change instead")
+    with pytest.raises(policy.PolicyError, match="not an automatically accepted"):
+        end(fake, gone=True)                                     # declined: the decision is the user's
+    with pytest.raises(policy.PolicyError):
+        end(FakeGitHub(issue_body=auto_body(), labels=("type:feature", "risk:auto-accepted")), gone=True)
+
+
+def test_an_expired_line_is_replaced_when_the_finding_is_accepted_again():
+    old = "CVE-2026-1  2026-12-01  busybox; no fixed release, not known exploited (CISA KEV), not Critical [accepted automatically, decision #3]\n"
+    fake = FakeGitHub(issue_body=auto_body(), file=old)
+    out = run(fake)                                              # a new Decision for a finding whose old line expired on 2026-12-01
+    assert [ln.split()[0] for ln in out["auto"]] == ["CVE-2026-1", "CVE-2026-2"]
+    assert fake.file.count("CVE-2026-1 ") == 1 and "2026-12-01" not in fake.file and "decision #7" in fake.file
+    user = FakeGitHub(file="CVE-2026-2  2026-11-01  musl; accepted by the user once\n",
+                      comments=[human(5, f"/accept all 30d {REASON}")])
+    got = run(user)                                              # the /accept path does the same
+    assert sorted(ln.split()[0] for ln in got["applied"]) == ["CVE-2026-1", "CVE-2026-2"]
+    assert user.file.count("CVE-2026-2 ") == 1 and "2026-11-01" not in user.file
