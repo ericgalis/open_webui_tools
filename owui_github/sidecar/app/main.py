@@ -310,6 +310,20 @@ async def apply_exceptions(req: ExceptionsRequest, _: None = Depends(authorize_w
     return result
 
 
+class EndRequest(BaseModel):
+    repo: str
+    number: int
+    gone: bool = False
+
+
+@app.post("/v1/exceptions/end")
+async def end_exceptions(req: EndRequest, _: None = Depends(authorize_workspace)):
+    """Close an automatically accepted Decision issue whose acceptance is over (exceptions.py): the audit asks, daily. Only the workspace key."""
+    result = await exceptions.end_auto(req.repo, req.number, req.gone)
+    log.info("exceptions: closed %s#%s, automatic acceptance over (%d line(s) removed)", req.repo, req.number, len(result["removed"]))
+    return result
+
+
 class DeclineRequest(BaseModel):
     repo: str
     number: int

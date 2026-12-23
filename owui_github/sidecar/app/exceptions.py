@@ -17,7 +17,8 @@ The user accepts by commenting, on github.com, one line:
   * only ids the issue's own marker lists can be accepted, only in the one file the marker names (package-exceptions.txt), never a
     malware advisory, for at most MAX_DAYS days, with a reason of real words;
   * only the workspace key (the audit) can ask for it, and only the exceptions repo's file can be written, on its default branch;
-  * a comment is applied once: the answer carries `<!-- accepted <comment id> -->`, and an id already in the file is not added twice.
+  * a comment is applied once: the answer carries `<!-- accepted <comment id> -->`, and an id whose line is in force is not added twice
+    (an expired line is replaced by the new one).
 
 Automatic acceptance (the user's standing decision of 2026-12-19): a marker the audit writes with `"auto": {"days": N}` lets `apply` accept,
 with no comment, every listed finding that is eligible: severity High, Medium or Low (never Critical, never unknown), not on CISA's KEV list,
@@ -26,6 +27,11 @@ never malware, for at most AUTO_MAX_DAYS days. The lines carry AUTO_TAG, the iss
 `decline` (the user's `/decline <reason>` comment, or the Product Owner's tool on the user's word): it removes only the lines that were accepted
 automatically, gives the issue back to the user (status:needs-you, `risk:declined`), and an
 issue that was declined is never accepted automatically again. Declining only takes accepted risk away, so Open WebUI's key may ask for it.
+
+Ending (`end_auto`, the audit's daily run, workspace key only): an issue accepted automatically stays open until none of its lines is in force,
+or until none of its findings is in the audit's scans (`gone`). Then its own lines leave the file, it gets one `<!-- auto-ended -->` answer
+and is closed; a finding still there gets a new Decision from the audit. Refused while one of its lines is in force and the findings are
+not gone.
 """
 
 import base64
@@ -50,6 +56,7 @@ DECLINED_MARK = "<!-- declined -->"
 AUTO_TAG = "[accepted automatically, decision #{number}]"
 DECLINE = re.compile(r"^/decline[ \t]+(?P<reason>\S.*)$", re.M)
 AUTO_LABEL, DECLINED_LABEL = "risk:auto-accepted", "risk:declined"
+ENDED_MARK = "<!-- auto-ended -->"
 
 
 def decision(body: str) -> dict | None:
@@ -114,14 +121,38 @@ def lines_for(items: list[dict], ids: list[str], expires: date, reason: str) -> 
     return [f"{id_}  {expires.isoformat()}  {where[id_]}; {reason}" for id_ in ids]
 
 
-def present(text: str) -> set[str]:
-    """The ids already listed in the file (an expired line counts: the user renews or removes it by hand)."""
+def _expiry(raw: str) -> date | None:
+    """The expiry date of one line of the file, or None for a comment, a blank or a line without a date."""
+    parts = raw.strip().split(None, 2)
+    if len(parts) < 2 or raw.lstrip().startswith("#") or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", parts[1]):
+        return None
+    try:
+        return date.fromisoformat(parts[1])
+    except ValueError:
+        return None
+
+
+def present(text: str, today: date) -> set[str]:
+    """The ids the file accepts now. An expired line does not count: accepting the id again replaces it (drop_expired)."""
     out = set()
     for raw in (text or "").splitlines():
         line = raw.strip()
         if line and not line.startswith("#"):
-            out.add(line.split(None, 1)[0])
+            when = _expiry(raw)
+            if when is None or when > today:
+                out.add(line.split(None, 1)[0])
     return out
+
+
+def drop_expired(text: str, ids, today: date) -> str:
+    """The file without the expired lines of these ids, so a new acceptance replaces them instead of sitting next to them."""
+    ids, kept = set(ids), []
+    for raw in (text or "").splitlines():
+        parts, when = raw.strip().split(None, 1), _expiry(raw)
+        if parts and parts[0] in ids and when is not None and when <= today:
+            continue
+        kept.append(raw)
+    return "\n".join(kept) + ("\n" if kept and (text or "").endswith("\n") else "")
 
 
 def renew_lines(text: str, ids: list[str], expires: date, reason: str, today: date) -> tuple[str, list[str]]:
@@ -207,10 +238,11 @@ class Exceptions:
                     say = (f"Renewed until {until.isoformat()}:\n\n" + "\n".join(f"- `{ln}`" for ln in lines) if lines
                            else "Nothing to renew: those lines are gone from the file, or already run past that date.")
                 else:
-                    have = present(text)
+                    have = present(text, self.today())
                     ids = [i for i in ids if i not in have]
                     lines = lines_for(marker["items"], ids, until, reason)
                     if lines:
+                        text = drop_expired(text, ids, self.today())
                         new = text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n"
                         await self.put(eo, er, marker["file"], new, sha, f"Accept {', '.join(ids)} for {days} days (decision #{number}, comment {c['id']})")
                     accepted.update(ids)
@@ -237,11 +269,13 @@ class Exceptions:
         lines = []
         if ok:
             text, sha = await self._read(eo, er, marker["file"])
-            have = present(text)
+            have = present(text, self.today())
             until = self.today() + timedelta(days=marker["auto_days"])
             reason = ("no fixed release, not known exploited (CISA KEV), not Critical " + AUTO_TAG.format(number=number))
-            lines = lines_for(marker["items"], [i["id"] for i in ok if i["id"] not in have], until, reason)
+            fresh = [i["id"] for i in ok if i["id"] not in have]
+            lines = lines_for(marker["items"], fresh, until, reason)
             if lines:
+                text = drop_expired(text, fresh, self.today())
                 new = text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n"
                 await self.put(eo, er, marker["file"], new, sha,
                                f"Accept {', '.join(i['id'] for i in ok)} automatically for {marker['auto_days']} days (decision #{number})")
@@ -297,6 +331,45 @@ class Exceptions:
         labels = [x for x in issue["labels"] if not x.startswith("status:") and x not in (AUTO_LABEL, DECLINED_LABEL)]
         await self.github.update_issue(owner, repo, number, None, labels + [DECLINED_LABEL, "status:needs-you"], "exceptions")
         return {"removed": removed, "ids": ids}
+
+    async def end_auto(self, repo_name: str, number: int, gone: bool) -> dict:
+        """Close a Decision issue whose automatic acceptance is over (the audit asks, daily): none of its lines is still in force, or
+        (gone=True) none of its findings is in the audit's scans any more. Its own lines leave the file (the expired ones; with gone, all of
+        them), the issue gets one answer and is closed. If the findings are still there, the audit opens a new Decision for them, which follows
+        the usual rules. Refused while a line it accepted is still in force and the findings are not gone: ending it then would hide a risk
+        that is still accepted. Returns {'closed': True, 'removed': [lines]}."""
+        eo, er = self.target()
+        owner, repo = await self.github.resolve(repo_name)
+        issue = await self.github.get_issue(owner, repo, number)
+        if "type:decision" not in issue["labels"] or not issue["trusted"] or issue["state"] != "open":
+            raise policy.PolicyError(f"#{number} is not an open Decision issue written by a trusted author")
+        own = [c for c in issue["comments"] if c["trusted"]]
+        if AUTO_LABEL not in issue["labels"] or not any(AUTO_MARK in c["body"] for c in own) or any(DECLINED_MARK in c["body"] for c in own):
+            raise policy.PolicyError(f"#{number} is not an automatically accepted Decision")
+        marker = decision(issue["body"])
+        if not marker:
+            raise policy.PolicyError(f"#{number} carries no valid decision line")
+        tag, today = AUTO_TAG.format(number=number), self.today()
+        text, sha = await self._read(eo, er, marker["file"])
+        mine = [raw for raw in text.splitlines() if tag in raw and _expiry(raw) is not None]
+        live = [raw for raw in mine if _expiry(raw) > today]
+        if live and not gone:
+            last = max(_expiry(raw) for raw in live)
+            raise policy.PolicyError(f"#{number} still has {len(live)} line(s) in force, until {last.isoformat()}")
+        removed = mine if gone else [raw for raw in mine if raw not in live]
+        if removed:
+            keep = [raw for raw in text.splitlines() if raw not in removed]
+            await self.put(eo, er, marker["file"], "\n".join(keep) + ("\n" if keep else ""), sha,
+                           f"Remove the automatic acceptance of decision #{number} ({'its findings are gone' if gone else 'expired'})")
+        why = ("None of these findings is in the audit's scans any more, so nothing is left to accept." if gone else
+               "The automatic acceptance has ended: none of its lines is in force any more.")
+        said = (why + ("\n\nRemoved from the file:\n\n" + "\n".join(f"- `{ln}`" for ln in removed) if removed else "")
+                + ("" if gone else "\n\nIf the findings are still there and still have no fix, the audit opens a new Decision for them, which "
+                   "follows the usual rules (accepted automatically again when they qualify)."))
+        await self.github.comment_issue(owner, repo, number, f"{said}\n\n{ENDED_MARK}", "exceptions")
+        labels = [x for x in issue["labels"] if not x.startswith("status:")]
+        await self.github.update_issue(owner, repo, number, None, labels, "exceptions", close=True)
+        return {"closed": True, "removed": removed}
 
     async def put(self, owner, repo, path, text, sha, message):
         """The one write this module makes: a file of the exceptions repo, on its default branch."""
