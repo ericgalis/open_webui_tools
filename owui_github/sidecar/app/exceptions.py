@@ -3,14 +3,18 @@
 The audit opens a `Decision:` issue (label `type:decision`, created with the runner's workspace key only) for findings that have no fix
 yet. Its body ends with one machine-readable line naming exactly what can be accepted:
 
-    <!-- decision {"file":"package-exceptions.txt","items":[{"id":"CVE-2026-1","where":"busybox 1.37 in image docker:29.10.0-dind; ..."}]} -->
+    <!-- decision {"file":"package-exceptions.txt","items":[{"id":"CVE-2026-1","scope":"image:docker","where":"busybox 1.37 in image docker:29.10.0-dind; ..."}]} -->
 
 The user accepts by commenting, on github.com, one line:
 
     /accept CVE-2026-1,CVE-2026-2 30d the sandbox is isolated and the vulnerable code is not reachable from anything it runs
     /accept all 30d <reason>
 
-`apply` then appends the matching lines to the file in the exceptions repo (EXCEPTIONS_REPO) and answers on the issue. What makes this safe:
+`apply` then appends the matching lines to the file in the exceptions repo (EXCEPTIONS_REPO) and answers on the issue. Each line names its
+scope after the date, the image or lock file the finding is in (`CVE-2026-1  2027-01-07  [image:docker]  busybox ...`): the audit and the
+deployer's gate apply it there only (supply_chain/audit/scope.py in the compose repo). A marker written before scopes existed has none; it is
+read from the finding's description (`... in image docker:29.10.0-dind`), and a finding whose scope cannot be read is not accepted.
+What makes this safe:
 
   * the comment must be the user's own, typed by them: the account behind the token also writes every comment this tool posts for the
     runner, the audit and the Product Owner, so comments that carry this tool's footer (they all do, always) are never commands;
@@ -57,6 +61,34 @@ AUTO_TAG = "[accepted automatically, decision #{number}]"
 DECLINE = re.compile(r"^/decline[ \t]+(?P<reason>\S.*)$", re.M)
 AUTO_LABEL, DECLINED_LABEL = "risk:auto-accepted", "risk:declined"
 ENDED_MARK = "<!-- auto-ended -->"
+SCOPE = re.compile(r"^(?:image|lock):[\w.\-/:]+(?:,(?:image|lock):[\w.\-/:]+)*$")
+TOKEN = re.compile(r"^\[([^\[\]\s]+)\]$")
+WHERE_IMAGE = re.compile(r"\bin image ([^\s;,]+)")
+WHERE_LOCK = re.compile(r"\bin ([\w.-]+/[^\s;,]+\.(?:lock|json|txt|toml|yaml|yml))\b")
+
+
+def scope_of_where(where: str) -> str:
+    """The scope a finding's description names, as a line writes it (`image:docker`, `image:photoprism:local`, `lock:<repo>/<path>`), or ''.
+    The image's tag and digest are left out: a line covers the repository, so a renewal outlives a tag bump."""
+    m = WHERE_IMAGE.search(where or "")
+    if m:
+        ref = m[1].split("@", 1)[0]
+        if ref.endswith(":local"):
+            return f"image:{ref}"
+        head, _, last = ref.rpartition("/")
+        return f"image:{(head + '/' if head else '') + last.split(':', 1)[0]}"
+    m = WHERE_LOCK.search(where or "")
+    return f"lock:{m[1]}" if m else ""
+
+
+def line_key(raw: str) -> tuple[str, str] | None:
+    """(id, scope) of one line of the file (scope '' for a line written before scopes existed), or None for a comment or a blank."""
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        return None
+    parts = line.split(None, 3)
+    tok = TOKEN.match(parts[2]) if len(parts) >= 3 else None
+    return parts[0], tok[1] if tok else ""
 
 
 def decision(body: str) -> dict | None:
@@ -77,8 +109,12 @@ def decision(body: str) -> dict | None:
                 and isinstance(i.get("where"), str) and 0 < len(i["where"]) <= 200 and "\n" not in i["where"]):
             return None
         sev = i.get("severity")
+        given = i.get("scope")
+        if given is not None and not (isinstance(given, str) and len(given) <= 200 and SCOPE.match(given)):
+            return None
         out.append({"id": i["id"], "where": i["where"].strip(), "severity": sev.lower() if isinstance(sev, str) else "",
-                    "kev": i.get("kev") is not False})       # a finding not said to be off the KEV list counts as on it
+                    "kev": i.get("kev") is not False,        # a finding not said to be off the KEV list counts as on it
+                    "scope": given if given is not None else ("" if d.get("renew") is True else scope_of_where(i["where"]))})
     auto = d.get("auto")
     days = auto.get("days") if isinstance(auto, dict) else None
     auto_days = days if isinstance(days, int) and not isinstance(days, bool) and 1 <= days <= AUTO_MAX_DAYS else None
@@ -117,8 +153,14 @@ def check(m: re.Match, known: list[str], max_days: int = MAX_DAYS) -> tuple[list
 
 
 def lines_for(items: list[dict], ids: list[str], expires: date, reason: str) -> list[str]:
-    where = {i["id"]: i["where"] for i in items}
-    return [f"{id_}  {expires.isoformat()}  {where[id_]}; {reason}" for id_ in ids]
+    """The lines accepting these ids, each scoped as its marker item says. ValueError for an item with no scope: a line without one would
+    cover nothing (the audit names it as an error), so it is refused here, before anything is written."""
+    by = {i["id"]: i for i in items}
+    blind = [x for x in ids if not by[x].get("scope")]
+    if blind:
+        raise ValueError(f"the scope (the image or lock file) of {', '.join(blind)} cannot be read from this Decision; the audit opens a new "
+                         "one with it, accept there")
+    return [f"{id_}  {expires.isoformat()}  [{by[id_]['scope']}]  {by[id_]['where']}; {reason}" for id_ in ids]
 
 
 def _expiry(raw: str) -> date | None:
@@ -132,37 +174,41 @@ def _expiry(raw: str) -> date | None:
         return None
 
 
-def present(text: str, today: date) -> set[str]:
-    """The ids the file accepts now. An expired line does not count: accepting the id again replaces it (drop_expired)."""
+def present(text: str, today: date) -> set[tuple[str, str]]:
+    """The (id, scope) pairs the file accepts now. An expired line does not count: accepting it again replaces it (drop_expired)."""
     out = set()
     for raw in (text or "").splitlines():
-        line = raw.strip()
-        if line and not line.startswith("#"):
+        key = line_key(raw)
+        if key:
             when = _expiry(raw)
             if when is None or when > today:
-                out.add(line.split(None, 1)[0])
+                out.add(key)
     return out
 
 
-def drop_expired(text: str, ids, today: date) -> str:
-    """The file without the expired lines of these ids, so a new acceptance replaces them instead of sitting next to them."""
-    ids, kept = set(ids), []
+def drop_expired(text: str, keys, today: date) -> str:
+    """The file without the expired lines of these (id, scope) pairs, so a new acceptance replaces them instead of sitting next to them."""
+    keys, kept = set(keys), []
+    ids = {k[0] for k in keys}
     for raw in (text or "").splitlines():
-        parts, when = raw.strip().split(None, 1), _expiry(raw)
-        if parts and parts[0] in ids and when is not None and when <= today:
+        key, when = line_key(raw), _expiry(raw)
+        # an expired line of the id written before scopes existed goes too: it covers nothing and would only sit there
+        if key and (key in keys or (key[1] == "" and key[0] in ids)) and when is not None and when <= today:
             continue
         kept.append(raw)
     return "\n".join(kept) + ("\n" if kept and (text or "").endswith("\n") else "")
 
 
-def renew_lines(text: str, ids: list[str], expires: date, reason: str, today: date) -> tuple[str, list[str]]:
+def renew_lines(text: str, ids: list[str], expires: date, reason: str, today: date, scopes: dict | None = None) -> tuple[str, list[str]]:
     """(the file with those ids' lines given a later expiry, the new lines). The old reason stays, followed by the renewal and its own reason.
-    A line that already runs longer, and an id that is not in the file, are left alone."""
+    With `scopes` ({id: scope}), only the line of that id with that scope is renewed (one id may have a line per image). A line that
+    already runs longer, and an id that is not in the file, are left alone."""
     changed, out = [], []
     for raw in (text or "").splitlines():
         parts = raw.strip().split(None, 2)
+        key = line_key(raw)
         if len(parts) == 3 and parts[0] in ids and not raw.lstrip().startswith("#") and re.fullmatch(r"\d{4}-\d{2}-\d{2}", parts[1]) \
-                and date.fromisoformat(parts[1]) < expires:
+                and (not (scopes or {}).get(parts[0]) or key[1] == scopes[parts[0]]) and date.fromisoformat(parts[1]) < expires:
             raw = f"{parts[0]}  {expires.isoformat()}  {parts[2]} | renewed {today.isoformat()}: {reason}"
             changed.append(raw)
         out.append(raw)
@@ -230,7 +276,7 @@ class Exceptions:
                 text, sha = await self._read(eo, er, marker["file"])
                 until = self.today() + timedelta(days=days)
                 if marker["renew"]:       # a renewal: the lines are already in the file, and get a later date
-                    new, lines = renew_lines(text, ids, until, reason, self.today())
+                    new, lines = renew_lines(text, ids, until, reason, self.today(), {i["id"]: i["scope"] for i in marker["items"]})
                     if lines:
                         await self.put(eo, er, marker["file"], new, sha, f"Renew {', '.join(ids)} for {days} days (decision #{number}, comment {c['id']})")
                     accepted.update(ids)
@@ -239,10 +285,11 @@ class Exceptions:
                            else "Nothing to renew: those lines are gone from the file, or already run past that date.")
                 else:
                     have = present(text, self.today())
-                    ids = [i for i in ids if i not in have]
+                    scope_of = {i["id"]: i["scope"] for i in marker["items"]}
+                    ids = [i for i in ids if (i, scope_of[i]) not in have]
                     lines = lines_for(marker["items"], ids, until, reason)
                     if lines:
-                        text = drop_expired(text, ids, self.today())
+                        text = drop_expired(text, [(i, scope_of[i]) for i in ids], self.today())
                         new = text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n"
                         await self.put(eo, er, marker["file"], new, sha, f"Accept {', '.join(ids)} for {days} days (decision #{number}, comment {c['id']})")
                     accepted.update(ids)
@@ -264,18 +311,18 @@ class Exceptions:
 
     async def _auto(self, eo, er, owner, repo, number, issue, marker, accepted, out):
         """Accept the eligible findings with no comment (see the module docstring); one answer on the issue, also when nothing qualified."""
-        ok = [i for i in marker["items"] if auto_eligible(i) and i["id"] not in accepted]
-        held = [i for i in marker["items"] if not auto_eligible(i)]
+        ok = [i for i in marker["items"] if auto_eligible(i) and i["id"] not in accepted and i["scope"]]
+        held = [i for i in marker["items"] if not auto_eligible(i) or not i["scope"]]
         lines = []
         if ok:
             text, sha = await self._read(eo, er, marker["file"])
             have = present(text, self.today())
             until = self.today() + timedelta(days=marker["auto_days"])
             reason = ("no fixed release, not known exploited (CISA KEV), not Critical " + AUTO_TAG.format(number=number))
-            fresh = [i["id"] for i in ok if i["id"] not in have]
+            fresh = [i["id"] for i in ok if (i["id"], i["scope"]) not in have]
             lines = lines_for(marker["items"], fresh, until, reason)
             if lines:
-                text = drop_expired(text, fresh, self.today())
+                text = drop_expired(text, [(i["id"], i["scope"]) for i in ok if i["id"] in fresh], self.today())
                 new = text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(lines) + "\n"
                 await self.put(eo, er, marker["file"], new, sha,
                                f"Accept {', '.join(i['id'] for i in ok)} automatically for {marker['auto_days']} days (decision #{number})")
@@ -287,7 +334,7 @@ class Exceptions:
                    + "\n".join(f"- `{ln}`" for ln in lines) + "\n\nTo say no, comment `/decline <reason>` here, or tell the Product Owner. "
                    "Declining removes these lines and brings the decision back to you.")
         if held:
-            say += ("\n\n" if say else "") + "Not accepted automatically (Critical, unknown severity, or known exploited), still your decision: " \
+            say += ("\n\n" if say else "") + "Not accepted automatically (Critical, unknown severity, known exploited, or no readable scope), still your decision: " \
                 + ", ".join(f"`{i['id']}`" for i in held)
         await self.github.comment_issue(owner, repo, number, f"{say}\n\n{AUTO_MARK}", "exceptions")
         if ok:

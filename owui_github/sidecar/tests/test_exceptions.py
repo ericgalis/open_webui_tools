@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from app import policy
-from app.exceptions import Exceptions, check, command, decision, drop_expired, lines_for, present
+from app.exceptions import Exceptions, check, command, decision, drop_expired, lines_for, present, renew_lines, scope_of_where
 from app.gh import GitHub
 
 TODAY = date(2026, 12, 8)
@@ -115,13 +115,39 @@ def test_a_command_needs_ids_days_and_a_real_reason():
 
 
 def test_lines_follow_the_files_format_and_the_parser_would_take_them():
-    lines = lines_for(ITEMS, ["CVE-2026-1"], date(2027, 1, 7), REASON)
-    assert lines == [f"CVE-2026-1  2027-01-07  busybox 1.37 in image docker:29.10.0-dind; no fixed image exists yet; {REASON}"]
-    assert present("# c\nCVE-2026-1  2027-01-07  x\n\nGHSA-1 2027-01-01 y\n", date(2026, 12, 1)) == {"CVE-2026-1", "GHSA-1"}
-    # an expired line does not count: accepting the id again replaces it
-    assert present("CVE-2026-1  2026-11-30  x\nGHSA-1  2027-01-01  y\n", date(2026, 12, 1)) == {"GHSA-1"}
-    assert drop_expired("CVE-2026-1  2026-11-30  x\nGHSA-1  2026-11-01  y\n# CVE-2026-1 note\n", ["CVE-2026-1"], date(2026, 12, 1)) \
-        == "GHSA-1  2026-11-01  y\n# CVE-2026-1 note\n"
+    items = decision(body())["items"]
+    lines = lines_for(items, ["CVE-2026-1"], date(2027, 1, 7), REASON)
+    assert lines == [f"CVE-2026-1  2027-01-07  [image:docker]  busybox 1.37 in image docker:29.10.0-dind; no fixed image exists yet; {REASON}"]
+    assert present("# c\nCVE-2026-1  2027-01-07  [image:docker]  x\n\nGHSA-1 2027-01-01 [lock:r/a.lock] y\nCVE-OLD  2027-01-01  z\n",
+                   date(2026, 12, 1)) == {("CVE-2026-1", "image:docker"), ("GHSA-1", "lock:r/a.lock"), ("CVE-OLD", "")}
+    # an expired line does not count: accepting the id again replaces it, and an expired one from before scopes goes with it
+    assert present("CVE-2026-1  2026-11-30  [image:docker]  x\nGHSA-1  2027-01-01  [image:y]  y\n", date(2026, 12, 1)) == {("GHSA-1", "image:y")}
+    assert drop_expired("CVE-2026-1  2026-11-30  [image:docker]  x\nCVE-2026-1  2026-11-30  old\nCVE-2026-1  2026-11-30  [image:other]  x\n"
+                        "GHSA-1  2026-11-01  y\n# CVE-2026-1 note\n", [("CVE-2026-1", "image:docker")], date(2026, 12, 1)) \
+        == "CVE-2026-1  2026-11-30  [image:other]  x\nGHSA-1  2026-11-01  y\n# CVE-2026-1 note\n"
+
+
+def test_the_scope_comes_from_the_marker_or_else_from_the_description():
+    assert scope_of_where("busybox in image docker:29.10.0-dind; no fix") == "image:docker"
+    assert scope_of_where("x in image ghcr.io/open-webui/open-webui:v0.13.3@sha256:ab; y") == "image:ghcr.io/open-webui/open-webui"
+    assert scope_of_where("ghostscript in image photoprism:local (built here), installed by p/Dockerfile") == "image:photoprism:local"
+    assert scope_of_where("mcp 1.0 in docker_compose_home_servers/coding_agent/scanner/requirements.lock; no fix") \
+        == "lock:docker_compose_home_servers/coding_agent/scanner/requirements.lock"
+    assert scope_of_where("expires 2027-01-07; old reason") == ""
+    given = decision(body(items=[{**ITEMS[0], "scope": "image:mariadb,image:postgres"}]))["items"][0]
+    assert given["scope"] == "image:mariadb,image:postgres"
+    assert decision(body(items=[{**ITEMS[0], "scope": "image:x y"}])) is None              # a scope that is not one is no marker
+    with pytest.raises(ValueError, match="cannot be read"):
+        lines_for([{"id": "CVE-1", "where": "no image named", "scope": ""}], ["CVE-1"], date(2027, 1, 7), REASON)
+
+
+def test_a_line_for_another_image_does_not_count_and_a_renewal_touches_only_its_own_line():
+    fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file="CVE-2026-1  2027-03-01  [image:python]  other; image\n")
+    out = run(fake)
+    assert [ln.split()[2] for ln in out["applied"]] == ["[image:docker]"]
+    text = "CVE-1  2026-12-20  [image:a]  one\nCVE-1  2026-12-20  [image:b]  two\n"
+    new, changed = renew_lines(text, ["CVE-1"], date(2027, 1, 7), REASON, TODAY, {"CVE-1": "image:b"})
+    assert changed == [f"CVE-1  2027-01-07  [image:b]  two | renewed 2026-12-08: {REASON}"] and new.startswith("CVE-1  2026-12-20  [image:a]")
 
 
 def test_the_users_comment_appends_the_lines_and_the_answer_is_posted():
@@ -129,7 +155,7 @@ def test_the_users_comment_appends_the_lines_and_the_answer_is_posted():
     out = run(fake)
     put = [w for k, w in fake.writes if k == "put"][0]
     text = base64.b64decode(put["content"]).decode()
-    assert text.startswith("# existing\nCVE-OLD  2027-02-01  x; y z a b\nCVE-2026-1  2027-01-07  busybox 1.37")
+    assert text.startswith("# existing\nCVE-OLD  2027-02-01  x; y z a b\nCVE-2026-1  2027-01-07  [image:docker]  busybox 1.37")
     assert (put["branch"], put["sha"]) == ("trunk", "s1")                         # the repo's own default branch, on the file as read
     assert "decision #7, comment 1" in put["message"]
     assert out["applied"] and out["left"] == ["CVE-2026-2"] and out["answered"] == [1]
@@ -163,7 +189,7 @@ def test_a_comment_is_applied_once_and_a_second_run_changes_nothing():
 
 
 def test_an_id_already_in_the_file_is_not_added_twice():
-    fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file="CVE-2026-1  2027-03-01  already; here and so on\n")
+    fake = FakeGitHub(comments=[human(1, f"/accept CVE-2026-1 30d {REASON}")], file="CVE-2026-1  2027-03-01  [image:docker]  already; here and so on\n")
     out = run(fake)
     assert out["applied"] == [] and not [k for k, _ in fake.writes if k == "put"]
     assert "already in the file" in [w for k, w in fake.writes if k == "comment"][0]
@@ -244,16 +270,17 @@ def test_only_the_audits_key_may_apply_or_make_a_decision_issue(main):
     assert main.only_runner("u", ["type:feature"]) is None
 
 
-RENEWAL = "# header\nCVE-2026-1  2026-12-20  busybox in image x; old reason one\nCVE-2026-2  2027-06-01  net in image x; old reason two\nCVE-OTHER  2026-12-21  y; z\n"
+RENEWAL = ("# header\nCVE-2026-1  2026-12-20  [image:docker]  busybox in image x; old reason one\n"
+           "CVE-2026-2  2027-06-01  [image:docker]  net in image x; old reason two\nCVE-OTHER  2026-12-21  [image:docker]  y; z\n")
 
 
 def test_a_renewal_moves_the_date_later_keeps_the_old_reason_and_closes_the_issue():
     fake = FakeGitHub(issue_body=body(renew=True), comments=[human(1, f"/accept all 30d {REASON}")], file=RENEWAL)
     out = run(fake)
     text = base64.b64decode([w for k, w in fake.writes if k == "put"][0]["content"]).decode().splitlines()
-    assert text[1] == f"CVE-2026-1  2027-01-07  busybox in image x; old reason one | renewed 2026-12-08: {REASON}"
-    assert text[2] == "CVE-2026-2  2027-06-01  net in image x; old reason two"          # already runs longer: untouched
-    assert text[3] == "CVE-OTHER  2026-12-21  y; z" and text[0] == "# header"            # nothing else changes
+    assert text[1] == f"CVE-2026-1  2027-01-07  [image:docker]  busybox in image x; old reason one | renewed 2026-12-08: {REASON}"
+    assert text[2] == "CVE-2026-2  2027-06-01  [image:docker]  net in image x; old reason two"          # already runs longer: untouched
+    assert text[3] == "CVE-OTHER  2026-12-21  [image:docker]  y; z" and text[0] == "# header"            # nothing else changes
     assert out["left"] == [] and [w for k, w in fake.writes if k == "state"] == [("closed", "completed")]
 
 
@@ -319,7 +346,7 @@ def test_no_auto_marker_or_too_long_means_no_automatic_acceptance():
 
 
 def test_decline_removes_only_the_automatic_lines_and_reopens_for_the_user():
-    fake = FakeGitHub(issue_body=auto_body(), file="CVE-2026-2  2027-03-01  musl; accepted by the user earlier for a real reason\n")
+    fake = FakeGitHub(issue_body=auto_body(), file="CVE-2026-2  2027-03-01  [image:php]  musl; accepted by the user earlier for a real reason\n")
     run(fake)                                   # CVE-2026-1 accepted automatically; CVE-2026-2 was already in the file
     got = decline(fake, "the base image should change instead")
     assert got["ids"] == ["CVE-2026-1"]
