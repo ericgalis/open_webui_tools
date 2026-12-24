@@ -121,7 +121,7 @@ Rules, in the sidecar so a leaked key or a prompt injection cannot go further:
 ## Accepting a risk by comment
 
 The supply-chain audit opens a `Decision:` issue (`type:decision`) for findings that have no fix yet. Its last line names exactly what can be
-accepted, e.g. `<!-- decision {"file":"package-exceptions.txt","items":[{"id":"CVE-2026-1","where":"..."}]} -->`. The user answers with one
+accepted, e.g. `<!-- decision {"file":"package-exceptions.txt","items":[{"id":"CVE-2026-1","scope":"image:docker","where":"..."}]} -->`. The user answers with one
 comment line on github.com:
 
     /accept CVE-2026-1,CVE-2026-2 30d the sandbox is isolated and the vulnerable code is not reachable from anything it runs
@@ -131,11 +131,20 @@ and the audit, which polls open Decision issues, calls `POST /v1/exceptions/appl
 checks the comment, appends one line per id to `package-exceptions.txt` in `EXCEPTIONS_REPO` (on that repo's default branch: the single
 write the tool makes outside its write branch, in `app/exceptions.py`), and answers on the issue with `<!-- accepted <comment id> -->`.
 
+Each line names its scope after the date, the image or lock file the finding is in:
+
+    CVE-2026-1  2027-01-07  [image:docker]  busybox 1.37 in image docker:29.10.0-dind; no fixed image exists yet; <the user's reason>
+
+The audit and the deployer's gate apply a line only there (`supply_chain/audit/scope.py` in the compose repo); a line for a base image also
+covers an image built here on it. The scope comes from the marker item's `scope`. A marker written before scopes existed has none: it is
+read from the item's description (`in image <name>`, `in <repo>/<lock file>`), and an item whose scope cannot be read is not accepted (the
+answer says so). Since 2026-12-24; before, a line matched its id in every image.
+
 - Only the user's own comment counts (no footer, trusted author), and only ids the issue's own line lists. Only `package-exceptions.txt`,
   never `MAL-*`.
 - At most 90 days at a time (comment again to renew), a reason of at least 8 words, no `<...>` placeholders.
-- A comment is applied once. An id whose line is still in force is not added twice; an id whose line has expired gets a new line in place
-  of the old one. When every id is accepted the issue gets `status:done` and is closed.
+- A comment is applied once. An id whose line for the same scope is still in force is not added twice (a line for another image does not
+  count); an id whose line has expired gets a new line in place of the old one. A renewal moves only the line of the scope it lists. When every id is accepted the issue gets `status:done` and is closed.
 - Off unless `EXCEPTIONS_REPO` (`owner/name`) is set. The token needs Contents: read and write on that repo.
 
 ### Accepted automatically, and declining
