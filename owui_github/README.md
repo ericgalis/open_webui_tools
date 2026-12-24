@@ -116,7 +116,7 @@ Rules, in the sidecar so a leaked key or a prompt injection cannot go further:
 - **Trust.** Only issues and comments written by the account behind the token (plus `TRUSTED_AUTHORS`, default none) are handed on. On a public repo anyone can write an issue; their text is replaced by a placeholder, they do not appear in lists, and they cannot be updated.
 - **Labels.** `type:epic`, `type:feature`, `type:decision` and `status:draft|review|ready|in-progress|in-pr|needs-you|done` are the only `type:` and `status:` labels; others are free text. Only the workspace key (the audit) can create or label a `type:decision` issue.
 - **Every comment is signed.** The tool appends a footer (`_Posted via ..._`) to every comment it posts, whoever asked. The account behind the token also writes the runner's, the audit's and the Product Owner's comments, so a comment without the footer is the user's own, typed on github.com, and the only kind that is ever a command (below).
-- **No closing.** The sidecar never closes, reopens, retitles, assigns, locks, transfers or deletes an issue; merging a PR that says `Closes #N` closes it.
+- **No closing, except finished Decisions.** The sidecar never reopens, retitles, assigns, locks, transfers or deletes an issue, and closes only a `Decision:` issue whose decision is finished (below); merging a PR that says `Closes #N` closes the others.
 
 ## Accepting a risk by comment
 
@@ -134,8 +134,8 @@ write the tool makes outside its write branch, in `app/exceptions.py`), and answ
 - Only the user's own comment counts (no footer, trusted author), and only ids the issue's own line lists. Only `package-exceptions.txt`,
   never `MAL-*`.
 - At most 90 days at a time (comment again to renew), a reason of at least 8 words, no `<...>` placeholders.
-- A comment is applied once; an id already in the file is not added twice; when every id is accepted the issue gets `status:done` (it is
-  never closed: close it yourself).
+- A comment is applied once. An id whose line is still in force is not added twice; an id whose line has expired gets a new line in place
+  of the old one. When every id is accepted the issue gets `status:done` and is closed.
 - Off unless `EXCEPTIONS_REPO` (`owner/name`) is set. The token needs Contents: read and write on that repo.
 
 ### Accepted automatically, and declining
@@ -144,11 +144,19 @@ When the audit writes `"auto": {"days": N}` in the marker (N at most 30) and a s
 that is High, Medium or Low, not on CISA's KEV list and not malware, with no comment: the lines end in
 `[accepted automatically, decision #N]`, the issue gets one `<!-- auto-accepted -->` answer and the label `risk:auto-accepted` in place of its
 status (it stays open, waiting on no one), and the audit sends the user an ntfy message. Critical, unknown-severity and known-exploited items
-stay the user's decision, as above. It happens once per issue.
+stay the user's decision, as above: such an issue keeps `status:needs-you` next to `risk:auto-accepted`. It happens once per issue.
 
 Saying no: the user's comment `/decline <reason>` on the issue, or `POST /v1/exceptions/decline {"repo", "number", "reason"}` (Open WebUI's
 key too: the Product Owner's `risk_decline` tool, on the user's word; declining only removes accepted risk). It removes only the lines accepted
 automatically on that issue, sets `risk:declined` and `status:needs-you`, and the issue is never accepted automatically again.
+
+**When it ends.** The audit's daily run calls `POST /v1/exceptions/end {"repo", "number", "gone"}` (workspace key only) for an issue
+labelled `risk:auto-accepted` once none of its lines is in force any more (they expired, or the user removed them), or with `gone: true` once
+none of its findings is in the audit's scans. The sidecar checks it itself: it refuses while a line of that issue is still in force, unless
+`gone`, and refuses an issue that was declined or never accepted automatically. It removes the issue's own lines from the file (the expired
+ones; with `gone`, all of them), answers with `<!-- auto-ended -->`, drops the status label and closes the issue. If the findings are still
+there, the audit opens a new Decision for them in the same run, which follows the usual rules (accepted automatically again when they
+qualify). A line the user renewed (the weekly renewals issue) keeps its tag and keeps the issue open until the new date.
 
 ### Renovate's routine pull requests
 
