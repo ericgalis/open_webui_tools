@@ -9,6 +9,11 @@ Merging is the one write here that lands on the default branch, so it is allowed
   * nothing but image references: every changed file is a compose file or a Dockerfile, every changed line is an `image:` or `FROM` line
     (or blank, or a comment), and each file names the same images before and after, so only tags and digests move.
 
+After the merge, the pull request's `renovate/` branch is deleted (since 2026-12-27). A merged branch that stays counts against
+Renovate's branch limit, and Renovate keeps it for the stack's next update. Five such branches held every slot from 12-22 to 12-27, so no
+PR was opened. The delete is only ever of the branch just merged. When it fails (already deleted, or GitHub refuses), the merge still
+stands, and the answer says so.
+
 Those checks are made here, from GitHub's own answers, not taken from the caller. Like exceptions.py's one file write, the merge does not go
 through GitHub.req, whose write policy refuses anything but the write branch.
 """
@@ -122,4 +127,12 @@ class Renovate:
                                              "commit_title": f"Merge pull request #{int(number)} from {owner}/{view['head']} (routine, tested in the dev sandbox)"})
         if r.status_code >= 400:
             raise GitHubError(r.status_code, _error_message(r))
-        return {"number": int(number), "merged": True, "commit": r.json().get("sha"), "link": view["link"]}
+        out = {"number": int(number), "merged": True, "commit": r.json().get("sha"), "link": view["link"], "branch_deleted": False}
+        branch = view["head"]
+        if branch.startswith(PREFIX):              # problems() made sure of it; checked again because this is a delete
+            d = await self.gh.http.request("DELETE", API + f"/repos/{owner}/{name}/git/refs/heads/{branch}", headers=headers)
+            if d.status_code in (204, 404, 422):   # 404/422: already gone (the repository deletes merged branches itself)
+                out["branch_deleted"] = True
+            else:
+                out["branch_note"] = f"the branch {branch} was not deleted: {d.status_code} {_error_message(d)}"
+        return out
