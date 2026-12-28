@@ -25,10 +25,11 @@ def pull(number=5, head="renovate/web-images", sha=SHA, labels=("renovate", "rou
 
 
 class FakeGitHub:
-    def __init__(self, pulls=(), files=None, merge_status=200):
+    def __init__(self, pulls=(), files=None, merge_status=200, delete_status=204):
         self.pulls = {p["number"]: p for p in pulls}
         self.files = files if files is not None else [{"filename": "web/docker-compose.yml", "status": "modified", "patch": COMPOSE_PATCH}]
         self.merge_status, self.merges = merge_status, []
+        self.delete_status, self.deletes = delete_status, []
 
     def __call__(self, r: httpx.Request) -> httpx.Response:
         m, p = r.method, r.url.path
@@ -47,6 +48,9 @@ class FakeGitHub:
             if self.merge_status >= 400:
                 return httpx.Response(self.merge_status, json={"message": "Head branch was modified"})
             return httpx.Response(200, json={"sha": "d" * 40, "merged": True})
+        if m == "DELETE" and p.startswith("/repos/me/proj/git/refs/heads/"):
+            self.deletes.append(p.removeprefix("/repos/me/proj/git/refs/heads/"))
+            return httpx.Response(self.delete_status, json={} if self.delete_status == 204 else {"message": "nope"})
         return httpx.Response(500, json={"message": f"unexpected {m} {p}"})
 
 
@@ -95,6 +99,15 @@ def test_a_routine_tested_pull_request_is_merged_at_that_commit():
     assert got["merged"] and got["commit"] == "d" * 40
     assert fake.merges == [{"sha": SHA, "merge_method": "merge",
                             "commit_title": "Merge pull request #5 from me/renovate/web-images (routine, tested in the dev sandbox)"}]
+    assert fake.deletes == ["renovate/web-images"] and got["branch_deleted"]
+
+
+@pytest.mark.parametrize("status, deleted", [(422, True), (404, True), (403, False)])
+def test_a_branch_that_cannot_be_deleted_leaves_the_merge_standing(status, deleted):
+    fake = FakeGitHub([pull()], delete_status=status)
+    got = call(fake, lambda rn: rn.merge("me/proj", 5, SHA))
+    assert got["merged"] and got["branch_deleted"] is deleted
+    assert ("branch_note" in got) is (not deleted)
 
 
 @pytest.mark.parametrize("pr, files, sha, why", [
@@ -115,7 +128,7 @@ def test_anything_else_is_refused_before_any_write(pr, files, sha, why):
     fake = FakeGitHub([pr], files)
     with pytest.raises(policy.PolicyError, match=why):
         call(fake, lambda rn: rn.merge("me/proj", 5, sha))
-    assert fake.merges == []
+    assert fake.merges == [] and fake.deletes == []
 
 
 def test_a_short_sha_is_refused():
@@ -128,6 +141,7 @@ def test_the_merge_still_goes_through_githubs_own_check_of_the_sha():
     fake = FakeGitHub([pull()], merge_status=409)
     with pytest.raises(GitHubError):
         call(fake, lambda rn: rn.merge("me/proj", 5, SHA))
+    assert fake.deletes == []                      # nothing is deleted unless the merge went through
 
 
 @pytest.fixture
