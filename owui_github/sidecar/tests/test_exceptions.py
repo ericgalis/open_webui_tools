@@ -459,3 +459,15 @@ def test_an_expired_line_is_replaced_when_the_finding_is_accepted_again():
     got = run(user)                                              # the /accept path does the same
     assert sorted(ln.split()[0] for ln in got["applied"]) == ["CVE-2026-1", "CVE-2026-2"]
     assert user.file.count("CVE-2026-2 ") == 1 and "2026-11-01" not in user.file
+
+
+def test_an_accept_not_in_the_commands_form_is_answered_once_with_the_right_form():
+    fake = FakeGitHub(comments=[human(5, "/accept CVE-2026-1 for 30 days as there is no fix and this is protected behind authentication.")])
+    out = run(fake)
+    assert out["applied"] == [] and out["answered"] == [5] and not [w for k, w in fake.writes if k == "put"]
+    said = fake.comments[-1]["body"]
+    assert "Not applied" in said and "30d" in said and "<!-- accepted 5 -->" in said
+    assert fake.issue["state"] == "open"                 # nothing was accepted, so it still waits on the user
+    assert run(fake)["answered"] == []                  # answered once
+    fake.comments.append(human(6, f"/accept CVE-2026-1 30d {REASON}"))
+    assert [ln.split()[0] for ln in run(fake)["applied"]] == ["CVE-2026-1"]
