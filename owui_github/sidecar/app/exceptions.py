@@ -27,12 +27,19 @@ What makes this safe:
 Automatic acceptance (the user's standing decision of 2026-12-19): a marker the audit writes with `"auto": {"days": N}` lets `apply` accept,
 with no comment, every listed finding that is eligible: severity High, Medium or Low (never Critical, never unknown), not on CISA's KEV list,
 never malware, for at most AUTO_MAX_DAYS days. The lines carry AUTO_TAG, the issue gets one `<!-- auto-accepted -->` answer and the label
-`risk:auto-accepted` in place of its status label (it stays open, waiting on no one), and the audit sends the user an ntfy message. Saying no is
+`risk:auto-accepted`, and the audit sends the user an ntfy message. Saying no is
 `decline` (the user's `/decline <reason>` comment, or the Product Owner's tool on the user's word): it removes only the lines that were accepted
-automatically, gives the issue back to the user (status:needs-you, `risk:declined`), and an
+automatically, gives the issue back to the user (status:needs-you, `risk:declined`, reopened if it was closed), and an
 issue that was declined is never accepted automatically again. Declining only takes accepted risk away, so Open WebUI's key may ask for it.
 
-Ending (`end_auto`, the audit's daily run, workspace key only): an issue accepted automatically stays open until none of its lines is in force,
+Closing (the user's decision of 2026-12-29: "once a Decision is made to accept, the work is done"): a Decision closes, `status:done`, as soon
+as nothing on it is left to decide, whether its findings were accepted automatically, by the user's `/accept`, or both. The exceptions file
+and the audit's dashboard show what is accepted and until when; the weekly renewals issue brings lines back before they expire, and a
+finding still there after its line expired gets a new Decision. A Decision with a Critical or known-exploited finding still undecided stays
+open, waiting on the user. To say no to a closed one: the Product Owner's decline, or reopen it and comment `/decline <reason>`.
+
+Ending (`end_auto`, the audit's daily run, workspace key only), for an issue accepted automatically that is still open (one with an undecided item, or from before
+Decisions closed once accepted): when none of its lines is in force,
 or until none of its findings is in the audit's scans (`gone`). Then its own lines leave the file, it gets one `<!-- auto-ended -->` answer
 and is closed; a finding still there gets a new Decision from the audit. Refused while one of its lines is in force and the findings are
 not gone.
@@ -65,6 +72,11 @@ SCOPE = re.compile(r"^(?:image|lock):[\w.\-/:]+(?:,(?:image|lock):[\w.\-/:]+)*$"
 TOKEN = re.compile(r"^\[([^\[\]\s]+)\]$")
 WHERE_IMAGE = re.compile(r"\bin image ([^\s;,]+)")
 WHERE_LOCK = re.compile(r"\bin ([\w.-]+/[^\s;,]+\.(?:lock|json|txt|toml|yaml|yml))\b")
+
+
+CLOSED_NOTE = ("Nothing on this Decision is left to decide, so it is closed: the accepted lines are in the exceptions file until their dates, "
+               "and the audit's dashboard counts them. Before they expire the weekly renewals issue asks again; a finding still there after "
+               "that gets a new Decision. To say no: tell the Product Owner, or reopen this issue and comment `/decline <reason>`.")
 
 
 def scope_of_where(where: str) -> str:
@@ -240,13 +252,15 @@ class Exceptions:
         issue = await self.github.get_issue(owner, repo, number)
         if "type:decision" not in issue["labels"] or not issue["trusted"] or issue["state"] != "open":
             raise policy.PolicyError(f"#{number} is not an open Decision issue written by a trusted author")
-        if "status:done" in issue["labels"]:        # answered earlier: it is finished, so it is closed (older ones were left open)
+        marker = decision(issue["body"])
+        answered = {int(x) for c in issue["comments"] if c["trusted"] for x in DONE.findall(c["body"])}
+        unread = [c for c in issue["comments"] if c["id"] not in answered and c["trusted"] and not OWN_FOOTER.search(c["body"][-200:])
+                  and not DONE.search(c["body"]) and (command(c["body"]) or DECLINE.search(c["body"]))]
+        if "status:done" in issue["labels"] and not unread:     # answered earlier and nothing new: finished, so it is closed
             await self.github.update_issue(owner, repo, number, None, None, "exceptions", close=True)
             return {"applied": [], "answered": [], "left": [], "closed": True}
-        marker = decision(issue["body"])
         if not marker:
             raise policy.PolicyError(f"#{number} carries no valid decision line")
-        answered = {int(x) for c in issue["comments"] if c["trusted"] for x in DONE.findall(c["body"])}
         accepted = {i for c in issue["comments"] if c["trusted"] and DONE.search(c["body"]) for i in re.findall(r"`(\S+)  \d{4}-", c["body"])}
         known = [i["id"] for i in marker["items"]]
         own = [c for c in issue["comments"] if c["trusted"]]
@@ -301,9 +315,11 @@ class Exceptions:
             await self.github.comment_issue(owner, repo, number, f"{say}\n\n<!-- accepted {c['id']} -->", "exceptions")
             out["answered"].append(c["id"])
         out["left"] = [k for k in known if k not in accepted]
-        # one accepted automatically stays open (without a status: label, so it is not waiting on anyone): /decline still works there
-        if not out["left"] and out["answered"] and "status:done" not in issue["labels"] and not out.get("declined") \
-                and AUTO_LABEL not in issue["labels"]:
+        # nothing left to decide: the work is done, so the Decision closes (accepted automatically, by comment, or both; see the docstring)
+        decided = out["answered"] or out["auto"] or (auto_done and not declined)
+        if not out["left"] and decided and not out.get("declined"):
+            if not out["answered"] and not out["auto"]:     # one accepted on an earlier pass, from before Decisions closed when answered
+                await self.github.comment_issue(owner, repo, number, CLOSED_NOTE + "\n\n<!-- closed-accepted -->", "exceptions")
             keep = [x for x in issue["labels"] if not x.startswith("status:")]
             await self.github.update_issue(owner, repo, number, None, keep + ["status:done"], "exceptions", close=True)
             out["closed"] = True
@@ -331,8 +347,8 @@ class Exceptions:
         say = ""
         if ok:
             say = (f"Accepted automatically for {marker['auto_days']} days (no fixed release, not known exploited, not Critical):\n\n"
-                   + "\n".join(f"- `{ln}`" for ln in lines) + "\n\nTo say no, comment `/decline <reason>` here, or tell the Product Owner. "
-                   "Declining removes these lines and brings the decision back to you.")
+                   + "\n".join(f"- `{ln}`" for ln in lines) + "\n\n" + (CLOSED_NOTE if not held else
+                   "To say no, comment `/decline <reason>` here, or tell the Product Owner. Declining removes these lines and brings the decision back to you."))
         if held:
             say += ("\n\n" if say else "") + "Not accepted automatically (Critical, unknown severity, known exploited, or no readable scope), still your decision: " \
                 + ", ".join(f"`{i['id']}`" for i in held)
@@ -376,7 +392,8 @@ class Exceptions:
         await self.github.comment_issue(owner, repo, number, f"{said}\n\n{DECLINED_MARK}" + (f"<!-- accepted {comment_id} -->" if comment_id else ""),
                                         "exceptions")
         labels = [x for x in issue["labels"] if not x.startswith("status:") and x not in (AUTO_LABEL, DECLINED_LABEL)]
-        await self.github.update_issue(owner, repo, number, None, labels + [DECLINED_LABEL, "status:needs-you"], "exceptions")
+        await self.github.update_issue(owner, repo, number, None, labels + [DECLINED_LABEL, "status:needs-you"], "exceptions",
+                                       reopen=issue["state"] != "open")      # closed once accepted: the decision is the user's again
         return {"removed": removed, "ids": ids}
 
     async def end_auto(self, repo_name: str, number: int, gone: bool) -> dict:

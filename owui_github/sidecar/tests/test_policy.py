@@ -19,6 +19,7 @@ WB = "dev"
         ("PATCH", "/repos/o/r/issues/12", {"body": "ticked", "labels": ["status:in-progress"]}),
         ("PATCH", "/repos/o/r/issues/12", {"labels": ["status:in-pr"]}),
         ("PATCH", "/repos/o/r/issues/12", {"state": "closed", "state_reason": "completed"}),
+        ("PATCH", "/repos/o/r/issues/12", {"state": "open", "labels": ["type:decision", "risk:declined", "status:needs-you"]}),   # a declined Decision
         ("PATCH", "/repos/o/r/pulls/3", {"body": "Closes #1"}),
         ("PATCH", "/repos/o/r/pulls/3", {"body": "Closes #1", "title": "Features built by the local coder"}),
         ("POST", "/repos/o/r/issues/12/sub_issues", {"sub_issue_id": 99}),
@@ -50,6 +51,9 @@ def test_allowed_writes(method, path, body):
         ("PATCH", "/repos/o/r/issues/12", {"state": "closed", "state_reason": "not_planned"}),
         ("PATCH", "/repos/o/r/issues/12", {"state": "open", "state_reason": "reopened"}),
         ("PATCH", "/repos/o/r/issues/12", {"title": "renamed"}),
+        ("PATCH", "/repos/o/r/issues/12", {"state": "open"}),                                   # reopening only hands it back to the user
+        ("PATCH", "/repos/o/r/issues/12", {"state": "open", "labels": ["status:ready"]}),
+        ("PATCH", "/repos/o/r/issues/12", {"state": "open", "labels": ["status:needs-you"], "body": "x"}),
         ("PATCH", "/repos/o/r/issues/12", {"labels": ["status:ready"], "state": "closed"}),
         ("PATCH", "/repos/o/r/issues/12", {"assignees": ["x"]}),
         ("PATCH", "/repos/o/r/issues/12", {}),

@@ -152,12 +152,12 @@ answer says so). Since 2026-12-24; before, a line matched its id in every image.
 When the audit writes `"auto": {"days": N}` in the marker (N at most 30) and a severity and a `kev` flag per item, `apply` accepts every item
 that is High, Medium or Low, not on CISA's KEV list and not malware, with no comment: the lines end in
 `[accepted automatically, decision #N]`, the issue gets one `<!-- auto-accepted -->` answer and the label `risk:auto-accepted` in place of its
-status (it stays open, waiting on no one), and the audit sends the user an ntfy message. Critical, unknown-severity and known-exploited items
+status, and the audit sends the user an ntfy message. When that leaves nothing on the issue to decide, it closes (`status:done`): once accepted, the work is done (the user's decision of 2026-12-29), and the exceptions file and the audit's dashboard show what is accepted until when. An issue with a Critical or known-exploited item still undecided stays open until the user's `/accept` covers it, then closes. Critical, unknown-severity and known-exploited items
 stay the user's decision, as above: such an issue keeps `status:needs-you` next to `risk:auto-accepted`. It happens once per issue.
 
 Saying no: the user's comment `/decline <reason>` on the issue, or `POST /v1/exceptions/decline {"repo", "number", "reason"}` (Open WebUI's
 key too: the Product Owner's `risk_decline` tool, on the user's word; declining only removes accepted risk). It removes only the lines accepted
-automatically on that issue, sets `risk:declined` and `status:needs-you`, and the issue is never accepted automatically again.
+automatically on that issue, sets `risk:declined` and `status:needs-you`, reopens it if it was closed (the one reopen the write policy allows: with `status:needs-you`), and the issue is never accepted automatically again. A comment `/decline` on a closed issue is read once the user reopens it.
 
 **When it ends.** The audit's daily run calls `POST /v1/exceptions/end {"repo", "number", "gone"}` (workspace key only) for an issue
 labelled `risk:auto-accepted` once none of its lines is in force any more (they expired, or the user removed them), or with `gone: true` once
