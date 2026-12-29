@@ -59,6 +59,7 @@ MARK = re.compile(r"<!--\s*decision\s+(\{.*\})\s*-->")
 DONE = re.compile(r"<!--\s*accepted\s+(\d+)\s*-->")
 OWN_FOOTER = re.compile(r"\n---\n_(Posted|Created) via ")
 COMMAND = re.compile(r"^/accept[ \t]+(?P<ids>\S+)[ \t]+(?P<days>\d{1,3})d[ \t]+(?P<reason>\S.*)$", re.M)
+ATTEMPT = re.compile(r"^/accept\b.*$", re.M)        # a line that starts like a command: answered with the right form when it is not one
 ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9A-Za-z][0-9A-Za-z-]*$")
 AUTO_MAX_DAYS = 30
 AUTO_SEVERITIES = ("high", "medium", "low")
@@ -255,7 +256,7 @@ class Exceptions:
         marker = decision(issue["body"])
         answered = {int(x) for c in issue["comments"] if c["trusted"] for x in DONE.findall(c["body"])}
         unread = [c for c in issue["comments"] if c["id"] not in answered and c["trusted"] and not OWN_FOOTER.search(c["body"][-200:])
-                  and not DONE.search(c["body"]) and (command(c["body"]) or DECLINE.search(c["body"]))]
+                  and not DONE.search(c["body"]) and (ATTEMPT.search(c["body"]) or DECLINE.search(c["body"]))]
         if "status:done" in issue["labels"] and not unread:     # answered earlier and nothing new: finished, so it is closed
             await self.github.update_issue(owner, repo, number, None, None, "exceptions", close=True)
             return {"applied": [], "answered": [], "left": [], "closed": True}
@@ -283,6 +284,15 @@ class Exceptions:
                 continue
             m = command(c["body"])
             if not m:
+                tried = ATTEMPT.search(c["body"])
+                if tried:       # #413: "/accept CVE-... for 30 days as ..." was ignored without a word, so the risk stayed unaccepted
+                    todo = [k for k in known if k not in accepted]
+                    example = f"/accept {todo[0] if len(todo) == 1 else 'all'} 30d <why the risk is acceptable here>" if todo else "/accept all 30d <reason>"
+                    await self.github.comment_issue(owner, repo, number,
+                        f"Not applied: `{tried.group(0).strip()[:120]}` is not in the form `/accept <ids or all> <days>d <reason>`, so nothing was "
+                        f"accepted. Write the days as a number followed by `d` (1 to {MAX_DAYS}), on one line, for example:\n\n`{example}`\n\n"
+                        f"<!-- accepted {c['id']} -->", "exceptions")
+                    out["answered"].append(c["id"])
                 continue
             todo = [k for k in known if k not in accepted]
             try:
