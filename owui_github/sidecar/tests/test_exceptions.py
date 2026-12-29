@@ -315,17 +315,39 @@ def decline(fake, reason, number=7):
     return asyncio.run(go())
 
 
-def test_eligible_findings_are_accepted_automatically_once_and_the_issue_waits_on_no_one():
+def test_eligible_findings_are_accepted_automatically_once_and_the_decision_closes():
     fake = FakeGitHub(issue_body=auto_body(), file="CVE-2020-9  2027-01-01  older; kept\n")
     out = run(fake)
     assert [ln.split()[0] for ln in out["auto"]] == ["CVE-2026-1", "CVE-2026-2"] and out["left"] == []
     assert "2027-01-07" in out["auto"][0] and "[accepted automatically, decision #7]" in out["auto"][0]
     assert fake.file.startswith("CVE-2020-9") and fake.file.count("accepted automatically") == 2
-    assert fake.issue["state"] == "open"
-    assert {x["name"] for x in fake.issue["labels"]} == {"type:decision", "risk:auto-accepted"}
+    assert out["closed"] and fake.issue["state"] == "closed"          # nothing left to decide: the work is done (2026-12-29)
+    assert {x["name"] for x in fake.issue["labels"]} == {"type:decision", "risk:auto-accepted", "status:done"}
+    assert "it is closed" in fake.comments[-1]["body"] and "/decline" in fake.comments[-1]["body"]
     puts = len([w for w in fake.writes if w[0] == "put"])
-    again = run(fake)                           # asked again: nothing is accepted a second time, nothing closes
-    assert again["auto"] == [] and len([w for w in fake.writes if w[0] == "put"]) == puts and fake.issue["state"] == "open"
+    with pytest.raises(policy.PolicyError):
+        run(fake)                               # closed: the audit's poll no longer asks, and nothing is accepted a second time
+    assert len([w for w in fake.writes if w[0] == "put"]) == puts
+
+
+def test_an_older_decision_accepted_automatically_and_left_open_is_closed_on_the_next_poll():
+    fake = FakeGitHub(issue_body=auto_body())
+    run(fake)
+    fake.issue["state"], fake.issue["labels"] = "open", [{"name": "type:decision"}, {"name": "risk:auto-accepted"}]   # as before this change
+    n = len(fake.comments)
+    out = run(fake)
+    assert out["closed"] and out["auto"] == [] and fake.issue["state"] == "closed"
+    assert len(fake.comments) == n + 1 and "closed-accepted" in fake.comments[-1]["body"]
+
+
+def test_a_decision_with_a_critical_still_undecided_stays_open_and_closes_once_the_user_accepts_it():
+    items = [{**AUTO[0], "severity": "critical"}, AUTO[1]]
+    fake = FakeGitHub(issue_body=auto_body(items))
+    out = run(fake)
+    assert out["left"] == ["CVE-2026-1"] and fake.issue["state"] == "open" and not out.get("closed")
+    fake.comments.append(human(9, f"/accept CVE-2026-1 30d {REASON}"))
+    out = run(fake)
+    assert out["left"] == [] and out["closed"] and fake.issue["state"] == "closed"
 
 
 def test_critical_unknown_or_known_exploited_findings_stay_the_users_decision():
@@ -348,8 +370,9 @@ def test_no_auto_marker_or_too_long_means_no_automatic_acceptance():
 def test_decline_removes_only_the_automatic_lines_and_reopens_for_the_user():
     fake = FakeGitHub(issue_body=auto_body(), file="CVE-2026-2  2027-03-01  [image:php]  musl; accepted by the user earlier for a real reason\n")
     run(fake)                                   # CVE-2026-1 accepted automatically; CVE-2026-2 was already in the file
+    assert fake.issue["state"] == "closed"
     got = decline(fake, "the base image should change instead")
-    assert got["ids"] == ["CVE-2026-1"]
+    assert got["ids"] == ["CVE-2026-1"] and fake.issue["state"] == "open"     # reopened: the decision is the user's again
     assert "CVE-2026-1" not in fake.file and "CVE-2026-2  2027-03-01" in fake.file
     assert {x["name"] for x in fake.issue["labels"]} == {"type:decision", "risk:declined", "status:needs-you"}
     assert "risk:auto-accepted" not in {x["name"] for x in fake.issue["labels"]}
@@ -359,14 +382,20 @@ def test_decline_removes_only_the_automatic_lines_and_reopens_for_the_user():
         decline(fake, "no")                     # a reason of a few words
 
 
-def test_the_users_decline_comment_is_applied_once():
+def test_the_users_decline_comment_on_a_reopened_decision_is_applied_once():
     fake = FakeGitHub(issue_body=auto_body())
     run(fake)
+    fake.issue["state"] = "open"                # the user reopened the closed Decision to say no
     fake.comments.append(human(5, "/decline I would rather move to another base image"))
     out = run(fake)
     assert [ln.split()[0] for ln in out["declined"]] == ["CVE-2026-1", "CVE-2026-2"] and out["answered"] == [5]
     assert fake.file.strip() == "" and "status:needs-you" in {x["name"] for x in fake.issue["labels"]}
     assert run(fake)["answered"] == []          # answered once
+
+
+def as_before(fake):
+    """An automatically accepted Decision left open, as they were before they closed once accepted (2026-12-29); end_auto still ends those."""
+    fake.issue["state"], fake.issue["labels"] = "open", [{"name": "type:decision"}, {"name": "risk:auto-accepted"}]
 
 
 def end(fake, gone=False, today=TODAY, number=7):
@@ -383,6 +412,7 @@ def end(fake, gone=False, today=TODAY, number=7):
 def test_an_automatic_acceptance_that_expired_is_ended_and_the_issue_closes():
     fake = FakeGitHub(issue_body=auto_body(), file="CVE-2020-9  2027-03-01  older; kept\n")
     run(fake)                                                    # accepted until 2027-01-07
+    as_before(fake)
     with pytest.raises(policy.PolicyError, match="still has 2 line"):
         end(fake)                                                # still in force: refused, nothing changes
     assert fake.issue["state"] == "open" and fake.file.count("accepted automatically") == 2
@@ -397,6 +427,7 @@ def test_an_automatic_acceptance_that_expired_is_ended_and_the_issue_closes():
 def test_findings_that_are_gone_end_the_acceptance_at_once_and_a_renewed_line_keeps_it_otherwise():
     fake = FakeGitHub(issue_body=auto_body(), file="")
     run(fake)
+    as_before(fake)
     fake.file = fake.file.replace("2027-01-07", "2027-02-01", 1)  # one line renewed
     with pytest.raises(policy.PolicyError):
         end(fake, today=date(2027, 1, 10))                       # the renewed line is still in force
